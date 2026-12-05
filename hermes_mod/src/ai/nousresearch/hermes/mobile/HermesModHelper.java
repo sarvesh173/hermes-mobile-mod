@@ -1,0 +1,1496 @@
+package ai.nousresearch.hermes.mobile;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Application;
+import android.content.ContentValues;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.text.Spannable;
+import android.text.SpannableString;
+import android.text.style.ForegroundColorSpan;
+import android.util.Base64;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.core.content.FileProvider;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.ref.WeakReference;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class HermesModHelper {
+
+    public interface ServerTtsFetcher {
+        byte[] fetchAudio(String cleanText, String[] outMime);
+    }
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final ExecutorService EXEC = Executors.newCachedThreadPool();
+    private static final int TTS_CACHE_MAX = 30;
+    private static final int WAVEFORM_BARS = 24;
+
+    private static volatile Application sApp;
+    private static volatile WeakReference<Activity> sTopActivity = new WeakReference<>(null);
+    private static volatile boolean sInitialized = false;
+
+    private static final Object AUDIO_LOCK = new Object();
+    private static MediaPlayer sMediaPlayer;
+    private static TextToSpeech sLocalTts;
+    private static volatile boolean sIsPlaying = false;
+    private static volatile String sPlayingKey = null;
+    private static volatile int sPlayEpoch = 0;
+    private static volatile String sFailedKey = null;
+    private static volatile long sFailedAt = 0L;
+
+    private static volatile View sBarView = null;
+    private static volatile TextView sBarText = null;
+    private static volatile TextView sBarPlay = null;
+    private static volatile TextView sBarSpeed = null;
+    private static volatile Handler sBarTimer = null;
+    private static volatile float sPlaybackSpeed = 1.0f;
+
+    // Waveform + word highlight
+    private static volatile float[] sWaveformData = null;
+    private static volatile SpannableString sSpannableText = null;
+    private static volatile int[] sWordStartOffsets = null;
+    private static volatile int[] sWordEndOffsets = null;
+    private static volatile int sTotalChars = 0;
+    private static volatile long sAudioDurationMs = 0;
+    private static volatile Handler sHighlightTimer = null;
+    private static volatile int sLastHighlightedWord = -1;
+
+    public static void init(Application app) {
+        if (app == null || sInitialized) return;
+        sApp = app;
+        sInitialized = true;
+        HermesLog.init(app);
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t2, e) -> {
+            HermesLog.w("crash", "Uncaught in " + t2.getName(), e);
+            if (prev != null) prev.uncaughtException(t2, e);
+        });
+        HermesLog.i("app", "mod v14 init");
+        toast("Alya mod v3 active");
+        app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            @Override public void onActivityCreated(Activity a, Bundle b) { sTopActivity = new WeakReference<>(a); }
+            @Override public void onActivityStarted(Activity a) { sTopActivity = new WeakReference<>(a); }
+            @Override public void onActivityResumed(Activity a) {
+                sTopActivity = new WeakReference<>(a);
+            }
+            @Override public void onActivityPaused(Activity a) {}
+            @Override public void onActivityStopped(Activity a) {}
+            @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+            @Override public void onActivityDestroyed(Activity a) {
+                Activity top = sTopActivity.get();
+                if (top == a) sTopActivity = new WeakReference<>(null);
+            }
+        });
+    }
+
+    public static Activity getTopActivity() {
+        return sTopActivity != null ? sTopActivity.get() : null;
+    }
+
+    private static void toast(final String msg) {
+        MAIN.post(() -> {
+            Context ctx = sTopActivity.get();
+            if (ctx == null) ctx = sApp;
+            if (ctx != null) Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private static String cleanForSpeech(String raw) {
+        if (raw == null) return "";
+        String s = raw.replaceAll("(?m)^MEDIA:.*$", "")
+                      .replaceAll("\\[\\[audio_as_voice\\]\\]", "")
+                      .replaceAll("!\\[[^\\]]*\\]\\([^)]*\\)", "")
+                      .replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1")
+                      .replaceAll("```[\\s\\S]*?```", " code block ")
+                      .replaceAll("[`*_~>#]", " ")
+                      .replaceAll("\\s+", " ")
+                      .trim();
+        if (s.length() > 3500) s = s.substring(0, 3500);
+        return s;
+    }
+
+    public static void stopAudio() {
+        hidePlaybackBar();
+        stopHighlightTimer();
+        clearWaveformState();
+        synchronized (AUDIO_LOCK) {
+            sPlayEpoch++;
+            sIsPlaying = false;
+            sPlayingKey = null;
+            if (sMediaPlayer != null) {
+                try { sMediaPlayer.stop(); } catch (Throwable ignored) {}
+                try { sMediaPlayer.release(); } catch (Throwable ignored) {}
+                sMediaPlayer = null;
+            }
+            if (sLocalTts != null) {
+                try { sLocalTts.stop(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void stopHighlightTimer() {
+        Handler t = sHighlightTimer;
+        if (t != null) {
+            t.removeCallbacksAndMessages(null);
+            sHighlightTimer = null;
+        }
+    }
+
+    private static void clearWaveformState() {
+        sWaveformData = null;
+        sSpannableText = null;
+        sWordStartOffsets = null;
+        sWordEndOffsets = null;
+        sTotalChars = 0;
+        sAudioDurationMs = 0;
+        sLastHighlightedWord = -1;
+    }
+
+    private static final String SPINNER_TAG = "hermes_spin";
+
+    /** Mini indeterminate spinner while cloud audio downloads. */
+    public static void showSpinner() {
+        final Activity act = sTopActivity == null ? null : sTopActivity.get();
+        if (act == null) return;
+        MAIN.post(() -> {
+            try {
+                FrameLayout root = act.findViewById(android.R.id.content);
+                if (root == null || root.findViewWithTag(SPINNER_TAG) != null) return;
+                float d = act.getResources().getDisplayMetrics().density;
+                LinearLayout box = new LinearLayout(act);
+                box.setTag(SPINNER_TAG);
+                box.setGravity(android.view.Gravity.CENTER);
+                int pad = (int) (8 * d);
+                box.setPadding(pad, pad, pad, pad);
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setColor(0xFFFFFFFF);
+                bg.setCornerRadius(16 * d);
+                bg.setStroke((int) (1 * d), 0xFFE3DFEA);
+                box.setBackground(bg);
+                android.widget.ProgressBar pb = new android.widget.ProgressBar(act);
+                pb.setIndeterminate(true);
+                pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xFF4C7DF0));
+                int sz = (int) (20 * d);
+                box.addView(pb, new LinearLayout.LayoutParams(sz, sz));
+                FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(-2, -2);
+                flp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
+                flp.topMargin = (int) (72 * d);
+                root.addView(box, flp);
+            } catch (Throwable t) { HermesLog.w("ui", "spinner failed", t); }
+        });
+    }
+
+    public static void hideSpinner() {
+        MAIN.post(() -> {
+            try {
+                Activity act = sTopActivity == null ? null : sTopActivity.get();
+                FrameLayout root = act == null ? null : act.findViewById(android.R.id.content);
+                if (root != null) {
+                    android.view.View v = root.findViewWithTag(SPINNER_TAG);
+                    if (v != null) root.removeView(v);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    public static void toggleSpeak(final String rawText, final ServerTtsFetcher fetcher) {
+        final String clean = cleanForSpeech(rawText);
+        if (clean.isEmpty()) {
+            hideSpinner();
+            toast("Nothing to speak");
+            return;
+        }
+        final String key = String.valueOf(clean.hashCode());
+        final int myEpoch;
+        synchronized (AUDIO_LOCK) {
+            if (sIsPlaying && key.equals(sPlayingKey)) {
+                stopAudio();
+                hideSpinner();
+                toast("Audio stopped");
+                return;
+            }
+            stopAudio();
+            sIsPlaying = true;
+            sPlayingKey = key;
+            myEpoch = sPlayEpoch;
+        }
+
+        HermesLog.setTtsDiag("");
+        HermesLog.i("tts", "tap textLen=" + clean.length());
+        EXEC.execute(() -> {
+            final Context appCtx = sApp != null ? sApp : sTopActivity.get();
+            final String hash = ttsHash(clean);
+            if (appCtx != null && hash != null) {
+                final File cached = ttsCacheFind(appCtx, hash);
+                final byte[] hit = readCached(cached);
+                if (hit != null && hit.length > 64) {
+                    HermesLog.i("tts", "cache hit bytes=" + hit.length);
+                    synchronized (AUDIO_LOCK) {
+                        if (myEpoch != sPlayEpoch) return;
+                    }
+                    hideSpinner();
+                    sFailedKey = null;
+                    playServerBytes(hit, mimeForExt(cached.getName()), myEpoch, clean, false);
+                    return;
+                }
+            }
+            final String[] mimeOut = new String[1];
+            final byte[][] box = new byte[1][];
+            // cloud call has no timeout of its own; don't let the spinner hang on it
+            final String[] err = new String[1];
+            Thread ct = new Thread(() -> {
+                try {
+                    if (fetcher != null) box[0] = fetcher.fetchAudio(clean, mimeOut);
+                } catch (Throwable e) {
+                    err[0] = e.getClass().getSimpleName() + ": " + e.getMessage();
+                    HermesLog.i("tts", "cloud threw " + err[0]);
+                }
+            }, "hermes-tts-fetch");
+            ct.setDaemon(true);
+            ct.start();
+            try { ct.join(195000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+            byte[] audio = box[0];
+            HermesLog.i("tts", "cloud bytes=" + (audio == null ? -1 : audio.length) + (ct.isAlive() ? " (timeout)" : "") + (err[0] == null ? "" : " | " + err[0]));
+
+            synchronized (AUDIO_LOCK) {
+                if (myEpoch != sPlayEpoch) return;
+            }
+            hideSpinner();
+
+            if (audio != null && audio.length > 64) {
+                sFailedKey = null;
+                if (appCtx != null && hash != null) ttsCacheSave(appCtx, hash, audio, mimeOut[0]);
+                playServerBytes(audio, mimeOut[0], myEpoch, clean, true);
+            } else {
+                synchronized (AUDIO_LOCK) {
+                    if (myEpoch == sPlayEpoch) {
+                        sIsPlaying = false;
+                        sPlayingKey = null;
+                    }
+                }
+                sFailedKey = key;
+                sFailedAt = System.currentTimeMillis();
+                HermesLog.i("tts", "cloud failed");
+                showRetry(rawText, fetcher);
+            }
+        });
+    }
+
+
+    private static void showRetry(final String rawText, final ServerTtsFetcher fetcher) {
+        final Activity act = sTopActivity == null ? null : sTopActivity.get();
+        if (act == null) return;
+        MAIN.post(() -> {
+            try {
+                final FrameLayout root = act.findViewById(android.R.id.content);
+                if (root == null || root.findViewWithTag("hermes_retry") != null) return;
+                float d = act.getResources().getDisplayMetrics().density;
+                LinearLayout box = new LinearLayout(act);
+                box.setTag("hermes_retry");
+                box.setOrientation(LinearLayout.HORIZONTAL);
+                box.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                int pad = (int) (12 * d);
+                box.setPadding(pad, pad, pad, pad);
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setColor(0xFFFFFFFF);
+                bg.setCornerRadius(18 * d);
+                bg.setStroke((int) (1 * d), 0xFFE3DFEA);
+                box.setBackground(bg);
+                TextView tv = new TextView(act);
+                String diag = HermesLog.ttsDiag();
+                tv.setText(diag != null && !diag.isEmpty() ? "Audio unavailable: " + diag : "Audio unavailable");
+                tv.setTextColor(0xFF1C1B1F);
+                tv.setTextSize(14);
+                box.addView(tv, new LinearLayout.LayoutParams(0, -2, 1f));
+                TextView retry = new TextView(act);
+                retry.setText("Try again");
+                retry.setTextColor(0xFF4C7DF0);
+                retry.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                retry.setPadding(pad, 0, 0, 0);
+                retry.setOnClickListener(v -> { root.removeView(box); toggleSpeak(rawText, fetcher); });
+                box.addView(retry);
+                FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(-2, -2);
+                flp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
+                flp.topMargin = (int) (72 * d);
+                root.addView(box, flp);
+                MAIN.postDelayed(() -> { try { root.removeView(box); } catch (Throwable ignored) {} }, 10000);
+            } catch (Throwable t) { HermesLog.w("ui", "retry card failed", t); toast("Audio unavailable"); }
+        });
+    }
+
+    private static void ensureDebugButton(final Activity act) {
+        MAIN.post(() -> {
+            try {
+                FrameLayout root = act.findViewById(android.R.id.content);
+                if (root == null || root.findViewWithTag("hermes_dbg") != null) return;
+                float d = act.getResources().getDisplayMetrics().density;
+                Button b = new Button(act);
+                b.setTag("hermes_dbg");
+                b.setText("\u22EE");
+                b.setTextSize(12);
+                b.setAlpha(0.55f);
+                b.setOnClickListener(v -> showLogMenu(act));
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        (int) (36 * d), (int) (36 * d), Gravity.TOP | Gravity.END);
+                lp.topMargin = (int) (28 * d);
+                lp.rightMargin = (int) (2 * d);
+                root.addView(b, lp);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private static void copyText(Context ctx, String text) {
+        try {
+            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Hermes logs", text));
+            toast("Logs copied");
+        } catch (Throwable ignored) {}
+    }
+
+    private static void shareText(Context ctx, String text) {
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_TEXT, text);
+            send.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(Intent.createChooser(send, "Share Hermes logs"));
+        } catch (Throwable ignored) {}
+    }
+
+    public static void showLogDialog(Activity act) {
+        TextView tv = new TextView(act);
+        tv.setText(HermesLog.read());
+        tv.setTextSize(10);
+        tv.setTextColor(0xFF1C1B1F);
+        tv.setTextIsSelectable(true);
+        ScrollView sv = new ScrollView(act);
+        sv.addView(tv);
+        LinearLayout container = new LinearLayout(act);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setBackgroundColor(Color.parseColor("#14141A"));
+        container.setPadding(24, 24, 24, 24);
+        container.addView(sv);
+        new AlertDialog.Builder(act)
+                .setTitle("Developer logs")
+                .setView(container)
+                .setPositiveButton("Copy", (d, w) -> copyText(act, HermesLog.read()))
+                .setNeutralButton("Share", (d, w) -> shareText(act, HermesLog.read()))
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private static void showLogMenu(Activity act) {
+        new AlertDialog.Builder(act)
+                .setTitle("Diagnostics")
+                .setItems(new String[]{"Developer logs", "TTS diagnostics"}, (d, which) -> {
+                    if (which == 0) {
+                        showLogDialog(act);
+                    } else {
+                        new AlertDialog.Builder(act)
+                                .setTitle("TTS diagnostics")
+                                .setMessage(HermesLog.ttsDiag().isEmpty() ? "(no TTS attempt yet)" : HermesLog.ttsDiag())
+                                .setPositiveButton("Close", null)
+                                .show();
+                    }
+                })
+                .show();
+    }
+
+    private static String fmtTime(int ms) {
+        if (ms < 0) ms = 0;
+        int total = ms / 1000;
+        return String.format(Locale.US, "%d:%02d", total / 60, total % 60);
+    }
+
+    private static void showPlaybackBar(final Activity act, final int fallbackDuration) {
+        MAIN.post(() -> {
+            if (act == null || act.isFinishing()) return;
+            try {
+                FrameLayout root = act.findViewById(android.R.id.content);
+                if (root == null) return;
+                float d = act.getResources().getDisplayMetrics().density;
+
+                // Single compact horizontal row — ChatGPT-style voice player.
+                LinearLayout bar = new LinearLayout(act);
+                bar.setOrientation(LinearLayout.HORIZONTAL);
+                bar.setGravity(Gravity.CENTER_VERTICAL);
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(0xFFFFFFFF);
+                bg.setCornerRadius(18 * d);
+                bg.setStroke((int) d, 0xFFE3E3DC);
+                bar.setBackground(bg);
+                int pad = (int) (10 * d);
+                bar.setPadding(pad, (int) (6 * d), pad, (int) (6 * d));
+
+                // Play / Pause (rounded, no default Button background)
+                TextView play = new TextView(act);
+                play.setText("\u25B6");
+                play.setTextSize(16);
+                play.setTextColor(0xFF1C1B1F);
+                play.setGravity(Gravity.CENTER);
+                play.setWidth((int) (30 * d));
+                play.setHeight((int) (30 * d));
+                play.setContentDescription("Play");
+                GradientDrawable playBg = new GradientDrawable();
+                playBg.setShape(GradientDrawable.OVAL);
+                playBg.setColor(0xFFF2F2F7);
+                play.setBackground(playBg);
+                play.setOnClickListener(v -> togglePlayPause());
+                sBarPlay = play;
+                bar.addView(play);
+
+                // Waveform (remaining width, weight 1)
+                WaveformView waveformView = new WaveformView(act);
+                waveformView.setTag("waveform_view");
+                bar.addView(waveformView, new LinearLayout.LayoutParams(0, (int) (36 * d), 1f));
+
+                // Timestamp
+                TextView tv = new TextView(act);
+                tv.setTextColor(0xFF777872);
+                tv.setTextSize(11);
+                tv.setPadding((int)(6*d), 0, (int)(6*d), 0);
+                sBarText = tv;
+                bar.addView(tv);
+
+                // Speed pill
+                TextView speed = new TextView(act);
+                speed.setText(fmtSpeed(sPlaybackSpeed));
+                speed.setTextSize(11);
+                speed.setTextColor(0xFF0000E8);
+                speed.setPadding((int)(8*d), (int)(4*d), (int)(8*d), (int)(4*d));
+                GradientDrawable speedBg = new GradientDrawable();
+                speedBg.setCornerRadius(10 * d);
+                speedBg.setColor(0x14767680);
+                speed.setBackground(speedBg);
+                speed.setContentDescription("Playback speed");
+                speed.setOnClickListener(v -> cycleSpeed());
+                sBarSpeed = speed;
+                bar.addView(speed);
+
+                // Stop / Cancel
+                TextView stop = new TextView(act);
+                stop.setText("\u2715");
+                stop.setTextSize(14);
+                stop.setTextColor(0xFF777872);
+                stop.setGravity(Gravity.CENTER);
+                stop.setWidth((int) (28 * d));
+                stop.setHeight((int) (28 * d));
+                stop.setContentDescription("Stop");
+                stop.setOnClickListener(v -> stopAudio());
+                bar.addView(stop);
+
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                lp.topMargin = (int) (64 * d);
+                lp.leftMargin = (int) (12 * d);
+                lp.rightMargin = (int) (12 * d);
+                root.addView(bar, lp);
+                sBarView = bar;
+
+                final Handler timer = new Handler(Looper.getMainLooper());
+                sBarTimer = timer;
+                timer.post(new Runnable() {
+                    @Override public void run() {
+                        if (sBarView == null) return;
+                        int pos = 0;
+                        int dur = fallbackDuration;
+                        boolean playing = false;
+                        synchronized (AUDIO_LOCK) {
+                            if (sMediaPlayer != null) {
+                                try { pos = sMediaPlayer.getCurrentPosition(); } catch (Throwable ignored) {}
+                                try { int dd = sMediaPlayer.getDuration(); if (dd > 0) dur = dd; } catch (Throwable ignored) {}
+                                try { playing = sMediaPlayer.isPlaying(); } catch (Throwable ignored) {}
+                            }
+                        }
+                        if (sBarText != null) sBarText.setText(fmtTime(pos) + " / " + fmtTime(dur));
+                        if (sBarPlay != null) sBarPlay.setText(playing ? "\u275A\u275A" : "\u25B6");
+                        timer.postDelayed(this, 250);
+                    }
+                });
+            } catch (Throwable t) { HermesLog.w("ui", "playback bar failed", t); hidePlaybackBar(); }
+        });
+    }
+
+    private static void togglePlayPause() {
+        synchronized (AUDIO_LOCK) {
+            if (sMediaPlayer == null) return;
+            try {
+                if (sMediaPlayer.isPlaying()) { sMediaPlayer.pause(); }
+                else { sMediaPlayer.start(); }
+            } catch (Throwable t) { HermesLog.w("tts", "toggle failed", t); }
+        }
+    }
+
+    private static void cycleSpeed() {
+        float[] speeds = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+        float next = 1.0f;
+        for (float s : speeds) { if (s > sPlaybackSpeed + 0.01f) { next = s; break; } }
+        sPlaybackSpeed = next;
+        synchronized (AUDIO_LOCK) {
+            if (sMediaPlayer != null) {
+                try {
+                    android.media.PlaybackParams pp = new android.media.PlaybackParams();
+                    pp.setSpeed(sPlaybackSpeed);
+                    sMediaPlayer.setPlaybackParams(pp);
+                } catch (Throwable t) { HermesLog.w("tts", "speed failed", t); }
+            }
+        }
+        if (sBarSpeed != null) sBarSpeed.setText(fmtSpeed(sPlaybackSpeed));
+    }
+
+    private static String fmtSpeed(float s) {
+        return (s == 1.0f) ? "1x" : String.format(Locale.US, "%gx", s);
+    }
+
+    private static void hidePlaybackBar() {
+        MAIN.post(() -> {
+            Handler t = sBarTimer;
+            if (t != null) { t.removeCallbacksAndMessages(null); sBarTimer = null; }
+            View v = sBarView;
+            if (v != null && v.getParent() instanceof ViewGroup) {
+                ((ViewGroup) v.getParent()).removeView(v);
+            }
+            sBarView = null;
+            sBarText = null;
+            sBarPlay = null;
+            sBarSpeed = null;
+        });
+    }
+
+    /** Publish audio into Music/Hermes via MediaStore (no storage permission needed on API 29+). */
+    private static String publishToMusic(Context ctx, byte[] data, String mime, String ext) {
+        try {
+            android.content.ContentValues cv = new android.content.ContentValues();
+            String name = "hermes_speak_" + System.currentTimeMillis() + ext;
+            cv.put(android.provider.MediaStore.Audio.Media.DISPLAY_NAME, name);
+            cv.put(android.provider.MediaStore.Audio.Media.MIME_TYPE, mime != null ? mime
+                    : (".wav".equals(ext) ? "audio/wav" : ".m4a".equals(ext) ? "audio/mp4" : "audio/ogg"));
+            cv.put(android.provider.MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Hermes");
+            cv.put(android.provider.MediaStore.Audio.Media.IS_PENDING, 1);
+            android.net.Uri uri = ctx.getContentResolver().insert(
+                    android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) return "publish failed";
+            try (java.io.OutputStream os = ctx.getContentResolver().openOutputStream(uri)) {
+                os.write(data);
+            } catch (Throwable e) {
+                try { ctx.getContentResolver().delete(uri, null, null); } catch (Throwable ignored) {}
+                throw e;
+            }
+            cv.clear();
+            cv.put(android.provider.MediaStore.Audio.Media.IS_PENDING, 0);
+            ctx.getContentResolver().update(uri, cv, null, null);
+            HermesLog.i("tts", "saved=" + uri);
+            return uri.toString();
+        } catch (Throwable e) {
+            HermesLog.i("tts", "save failed: " + e);
+            return "save failed: " + e;
+        }
+    }
+
+    private static String extForMime(String mime) {
+        String ext = ".mp3";
+        if (mime != null) {
+            String m = mime.toLowerCase(Locale.US);
+            if (m.contains("ogg") || m.contains("opus")) ext = ".ogg";
+            else if (m.contains("wav")) ext = ".wav";
+            else if (m.contains("aac") || m.contains("m4a") || m.contains("mp4")) ext = ".m4a";
+        }
+        return ext;
+    }
+
+    private static String mimeForExt(String name) {
+        if (name.endsWith(".ogg")) return "audio/ogg";
+        if (name.endsWith(".wav")) return "audio/wav";
+        if (name.endsWith(".m4a")) return "audio/mp4";
+        return "audio/mpeg";
+    }
+
+    /** Background auto-download: persist audio to cache + Music/Hermes so tap is instant. */
+    public static void cacheDownloaded(String rawText, byte[] audio, String mime) {
+        try {
+            Application app = sApp;
+            if (app == null || audio == null || audio.length <= 64) return;
+            String hash = ttsHash(rawText);
+            if (hash == null) return;
+            if (ttsCacheFind(app, hash) != null) return; // already downloaded
+            ttsCacheSave(app, hash, audio, mime);
+            publishToMusic(app, audio, mime, extForMime(mime));
+            HermesLog.i("tts", "auto_downloaded " + audio.length);
+        } catch (Throwable t) { HermesLog.w("tts", "auto download failed", t); }
+    }
+
+    /** SHA-256 of the same cleaned text handed to the fetcher; null (cache disabled) if unavailable. */
+    private static String ttsHash(String text) {
+        try {
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : d) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    public static String ttsHashForSpeech(String cleanText) {
+        return cleanText == null ? null : ttsHash(cleanText);
+    }
+
+    public static boolean isCached(String cleanText) {
+        Application app = sApp;
+        if (app == null || cleanText == null) return false;
+        String hash = ttsHash(cleanText);
+        return hash != null && ttsCacheFind(app, hash) != null;
+    }
+
+    private static File ttsCacheDir(Context ctx) {
+        return new File(ctx.getCacheDir(), "tts_cache");
+    }
+
+    private static File ttsCacheFind(Context ctx, String hash) {
+        File[] fs = ttsCacheDir(ctx).listFiles((d, n) -> n.startsWith(hash + "."));
+        return (fs != null && fs.length > 0) ? fs[0] : null;
+    }
+
+    private static byte[] readCached(File f) {
+        if (f == null || !f.isFile()) return null;
+        try (FileInputStream in = new FileInputStream(f)) {
+            return readAll(in);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void ttsCacheSave(Context ctx, String hash, byte[] data, String mime) {
+        try {
+            // Validate payload magic before caching — never cache error bodies or truncated clips.
+            if (data == null || data.length < 4) return;
+            boolean ogg = (data[0] == 'O' && data[1] == 'g' && data[2] == 'g' && data[3] == 'S');
+            boolean riff = (data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F');
+            boolean ftyp = (data.length >= 8 && data[4] == 'f' && data[5] == 't' && data[6] == 'y' && data[7] == 'p');
+            if (!ogg && !riff && !ftyp) return;
+            File dir = ttsCacheDir(ctx);
+            if (!dir.isDirectory() && !dir.mkdirs()) return;
+            File out = new File(dir, hash + extForMime(mime));
+            // write-then-rename: a kill mid-write must not leave a truncated file that "hits" forever
+            File tmp = new File(dir, "tmp_" + hash);
+            try (FileOutputStream fos = new FileOutputStream(tmp)) { fos.write(data); }
+            if (!tmp.renameTo(out)) return;
+            out.setLastModified(System.currentTimeMillis());
+            // Cap 30 files; evict oldest by lastModified first (this write is newest, so it survives).
+            File[] all = dir.listFiles();
+            if (all == null || all.length <= TTS_CACHE_MAX) return;
+            java.util.Arrays.sort(all, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            for (int i = 0; i < all.length - TTS_CACHE_MAX; i++) all[i].delete();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void playServerBytes(byte[] data, String mime, final int myEpoch, final String cleanText,
+                                        final boolean justDownloaded) {
+        Context ctx = sApp != null ? sApp : sTopActivity.get();
+        if (ctx == null) return;
+        String ext = extForMime(mime);
+        MediaPlayer mp = null;
+        try {
+            File out = new File(ctx.getCacheDir(), "hermes_speak_" + myEpoch + ext);
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                fos.write(data);
+            }
+            // Only a fresh download is worth publishing; replays would duplicate Music/Hermes entries.
+            if (justDownloaded) publishToMusic(ctx, data, mime, ext);
+
+            // Extract waveform data from audio file
+            extractWaveform(ctx, out.getAbsolutePath(), cleanText);
+
+            mp = new MediaPlayer();
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build());
+            HermesLog.i("tts", "play " + out.getAbsolutePath());
+            mp.setDataSource(out.getAbsolutePath());
+            mp.setOnCompletionListener(p -> {
+                synchronized (AUDIO_LOCK) {
+                    if (myEpoch == sPlayEpoch) {
+                        sIsPlaying = false;
+                        sPlayingKey = null;
+                    }
+                    try { p.release(); } catch (Throwable ignored) {}
+                    if (sMediaPlayer == p) sMediaPlayer = null;
+                }
+                stopHighlightTimer();
+                hidePlaybackBar();
+            });
+            mp.setOnErrorListener((p, what, extra) -> {
+                HermesLog.i("tts", "play error what=" + what + " extra=" + extra);
+                synchronized (AUDIO_LOCK) {
+                    try { p.release(); } catch (Throwable ignored) {}
+                    if (sMediaPlayer == p) sMediaPlayer = null;
+                    if (myEpoch == sPlayEpoch) { sIsPlaying = false; sPlayingKey = null; }
+                }
+                stopHighlightTimer();
+                hidePlaybackBar();
+                toast("Playback failed");
+                return true;
+            });
+            try {
+                mp.prepare();
+            } catch (Throwable e) {
+                try { mp.release(); } catch (Throwable ignored) {}
+                synchronized (AUDIO_LOCK) {
+                    if (myEpoch == sPlayEpoch) { sIsPlaying = false; sPlayingKey = null; }
+                }
+                hidePlaybackBar();
+                throw e;
+            }
+            synchronized (AUDIO_LOCK) {
+                if (myEpoch != sPlayEpoch) {
+                    mp.release();
+                    return;
+                }
+                sMediaPlayer = mp;
+                sAudioDurationMs = mp.getDuration();
+                mp.start();
+            }
+            Activity top = sTopActivity.get();
+            if (top != null) {
+                showPlaybackBar(top, 0);
+                if (justDownloaded) toast("Saved to Music/Hermes");
+            }
+            startHighlightTimer(top);
+        } catch (Throwable t) {
+            if (mp != null) { try { mp.release(); } catch (Throwable ignored) {} }
+            synchronized (AUDIO_LOCK) { if (myEpoch == sPlayEpoch) { sIsPlaying = false; sPlayingKey = null; } }
+            toast("Audio play error: " + t.getMessage());
+        }
+    }
+
+    private static void extractWaveform(Context ctx, String filePath, String cleanText) {
+        EXEC.execute(() -> {
+            float[] waveform = null;
+            MediaExtractor extractor = null;
+            MediaCodec decoder = null;
+            try {
+                extractor = new MediaExtractor();
+                extractor.setDataSource(filePath);
+                int trackIndex = -1;
+                for (int i = 0; i < extractor.getTrackCount(); i++) {
+                    MediaFormat fmt = extractor.getTrackFormat(i);
+                    String mime = fmt.getString(MediaFormat.KEY_MIME);
+                    if (mime != null && mime.startsWith("audio/")) {
+                        trackIndex = i;
+                        break;
+                    }
+                }
+                if (trackIndex < 0) return;
+
+                extractor.selectTrack(trackIndex);
+                MediaFormat trackFormat = extractor.getTrackFormat(trackIndex);
+                String mime = trackFormat.getString(MediaFormat.KEY_MIME);
+                decoder = MediaCodec.createDecoderByType(mime);
+                decoder.configure(trackFormat, null, null, 0);
+                decoder.start();
+
+                ByteBuffer[] inputBuffers = decoder.getInputBuffers();
+                ByteBuffer[] outputBuffers = decoder.getOutputBuffers();
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+
+                boolean inputDone = false;
+                boolean outputDone = false;
+                int sampleRate = trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                int channelCount = trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                long totalSamples = 0;
+
+                // We'll collect RMS values in chunks (~50ms windows)
+                final int chunkSamples = sampleRate / 20; // 50ms
+                float[] rmsBuffer = new float[chunkSamples];
+                int rmsIndex = 0;
+                java.util.ArrayList<Float> rmsValues = new java.util.ArrayList<>();
+
+                while (!outputDone) {
+                    if (!inputDone) {
+                        int inputIndex = decoder.dequeueInputBuffer(10000);
+                        if (inputIndex >= 0) {
+                            ByteBuffer buffer = inputBuffers[inputIndex];
+                            int sampleSize = extractor.readSampleData(buffer, 0);
+                            if (sampleSize < 0) {
+                                decoder.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inputDone = true;
+                            } else {
+                                long presentationTimeUs = extractor.getSampleTime();
+                                decoder.queueInputBuffer(inputIndex, 0, sampleSize, presentationTimeUs, 0);
+                                extractor.advance();
+                            }
+                        }
+                    }
+
+                    int outputIndex = decoder.dequeueOutputBuffer(info, 10000);
+                    if (outputIndex >= 0) {
+                        ByteBuffer buffer = outputBuffers[outputIndex];
+                        byte[] outData = new byte[info.size];
+                        buffer.get(outData);
+                        buffer.rewind();
+
+                        // Convert to shorts and compute RMS
+                        for (int i = 0; i < info.size; i += 2) {
+                            if (i + 1 < info.size) {
+                                short sample = (short) ((outData[i + 1] << 8) | (outData[i] & 0xFF));
+                                float f = sample / 32768.0f;
+                                rmsBuffer[rmsIndex++] = f * f;
+                                totalSamples++;
+                                if (rmsIndex >= chunkSamples) {
+                                    float sum = 0f;
+                                    for (float v : rmsBuffer) sum += v;
+                                    float rms = (float) Math.sqrt(sum / chunkSamples);
+                                    rmsValues.add(rms);
+                                    rmsIndex = 0;
+                                }
+                            }
+                        }
+                        decoder.releaseOutputBuffer(outputIndex, false);
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true;
+                        }
+                    } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        // Ignore format changes
+                    }
+                }
+
+                if (!rmsValues.isEmpty()) {
+                    // Downsample to a fixed bar count so draw and tap-to-seek share one geometry.
+                    final int bars = Math.min(WAVEFORM_BARS, rmsValues.size());
+                    waveform = new float[bars];
+                    for (int i = 0; i < bars; i++) {
+                        int from = (int) ((long) i * rmsValues.size() / bars);
+                        int to = (int) ((long) (i + 1) * rmsValues.size() / bars);
+                        if (to <= from) to = from + 1;
+                        float peak = 0f;
+                        for (int j = from; j < to; j++) {
+                            float v = rmsValues.get(j);
+                            if (v > peak) peak = v;
+                        }
+                        waveform[i] = peak;
+                    }
+                }
+
+            } catch (Throwable t) { HermesLog.w("tts", "waveform decode failed", t); }
+            finally {
+                if (extractor != null) {
+                    try { extractor.release(); } catch (Throwable ignored) {}
+                }
+                if (decoder != null) {
+                    try { decoder.stop(); } catch (Throwable ignored) {}
+                    try { decoder.release(); } catch (Throwable ignored) {}
+                }
+            }
+
+            final float[] finalWaveform = waveform;
+            MAIN.post(() -> {
+                if (finalWaveform != null && finalWaveform.length > 0) {
+                    sWaveformData = finalWaveform;
+                    prepareWordHighlighting(cleanText);
+                    Activity top = sTopActivity.get();
+                    if (top != null && sBarView != null) {
+                        updatePlaybackBarUI(top);
+                    }
+                }
+            });
+        });
+    }
+
+    private static void prepareWordHighlighting(String text) {
+        // Split into words, track character offsets
+        java.util.ArrayList<Integer> starts = new java.util.ArrayList<>();
+        java.util.ArrayList<Integer> ends = new java.util.ArrayList<>();
+        StringBuilder sb = new StringBuilder();
+        int charIndex = 0;
+        boolean inWord = false;
+        int wordStart = 0;
+
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            boolean isWordChar = Character.isLetterOrDigit(c) || c == '\'' || c == '’';
+            if (isWordChar && !inWord) {
+                inWord = true;
+                wordStart = charIndex;
+            } else if (!isWordChar && inWord) {
+                inWord = false;
+                starts.add(wordStart);
+                ends.add(charIndex);
+            }
+            sb.append(c);
+            charIndex++;
+        }
+        if (inWord) {
+            starts.add(wordStart);
+            ends.add(charIndex);
+        }
+
+        sWordStartOffsets = new int[starts.size()];
+        sWordEndOffsets = new int[ends.size()];
+        for (int i = 0; i < starts.size(); i++) {
+            sWordStartOffsets[i] = starts.get(i);
+            sWordEndOffsets[i] = ends.get(i);
+        }
+        sTotalChars = text.length();
+        sSpannableText = new SpannableString(text);
+    }
+
+    private static void startHighlightTimer(Activity act) {
+        stopHighlightTimer();
+        sHighlightTimer = new Handler(Looper.getMainLooper());
+        sHighlightTimer.post(new Runnable() {
+            @Override public void run() {
+                if (sBarView == null || sMediaPlayer == null || sSpannableText == null) return;
+                int pos = 0;
+                try { pos = sMediaPlayer.getCurrentPosition(); } catch (Throwable ignored) {}
+                if (sAudioDurationMs <= 0) {
+                    try { sAudioDurationMs = sMediaPlayer.getDuration(); } catch (Throwable ignored) {}
+                }
+                if (sAudioDurationMs <= 0) return;
+
+                float progress = (float) pos / sAudioDurationMs;
+                int wordIndex = (int) (progress * sWordStartOffsets.length);
+                if (wordIndex >= sWordStartOffsets.length) wordIndex = sWordStartOffsets.length - 1;
+                if (wordIndex < 0) wordIndex = 0;
+
+                if (wordIndex != sLastHighlightedWord) {
+                    sLastHighlightedWord = wordIndex;
+                    updateWordHighlight(wordIndex);
+                }
+                // Update waveform view position
+                if (sWaveformData != null && sBarView != null) {
+                    View wfView = sBarView.findViewWithTag("waveform_view");
+                    if (wfView instanceof WaveformView) {
+                        int barIndex = (int) (progress * sWaveformData.length);
+                        if (barIndex >= sWaveformData.length) barIndex = sWaveformData.length - 1;
+                        ((WaveformView) wfView).setPlaybackPosition(barIndex);
+                    }
+                }
+                sHighlightTimer.postDelayed(this, 250);
+            }
+        });
+    }
+
+    private static void updateWordHighlight(int wordIndex) {
+        if (sSpannableText == null || sWordStartOffsets == null || wordIndex < 0 ||
+                wordIndex >= sWordStartOffsets.length) return;
+        Object[] oldSpans = sSpannableText.getSpans(0, sSpannableText.length(), ForegroundColorSpan.class);
+        for (Object sp : oldSpans) sSpannableText.removeSpan(sp);
+        int start = sWordStartOffsets[wordIndex];
+        int end = sWordEndOffsets[wordIndex];
+        if (start < end && end <= sSpannableText.length()) {
+            sSpannableText.setSpan(new ForegroundColorSpan(0xFF4C7DF0), start, end,
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+    }
+
+    private static void updatePlaybackBarUI(Activity act) {
+        // This will be called when waveform data is ready to add the waveform view
+        // The bar is already showing, we just need to add the waveform view if not present
+        if (sBarView != null && sWaveformData != null) {
+            View wfView = sBarView.findViewWithTag("waveform_view");
+            if (wfView instanceof WaveformView) {
+                ((WaveformView) wfView).setWaveformData(sWaveformData);
+            }
+            View textView = sBarView.findViewWithTag("playback_text");
+            if (textView instanceof TextView && sSpannableText != null) {
+                ((TextView) textView).setText(sSpannableText);
+            }
+        }
+    }
+
+
+    private static void speakWithAndroidTts(final String text, final int myEpoch) {
+        final Context ctx = sApp != null ? sApp : sTopActivity.get();
+        if (ctx == null) return;
+        MAIN.post(() -> {
+            synchronized (AUDIO_LOCK) {
+                if (myEpoch != sPlayEpoch) return;
+                if (sLocalTts != null) {
+                    sLocalTts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "hermes_" + myEpoch);
+                    return;
+                }
+            }
+            final TextToSpeech[] holder = new TextToSpeech[1];
+            holder[0] = new TextToSpeech(ctx.getApplicationContext(), status -> {
+                if (status == TextToSpeech.SUCCESS) {
+                    synchronized (AUDIO_LOCK) {
+                        sLocalTts = holder[0];
+                        sLocalTts.setLanguage(Locale.getDefault());
+                        sLocalTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                            @Override public void onStart(String utteranceId) {}
+                            @Override public void onDone(String utteranceId) {
+                                synchronized (AUDIO_LOCK) {
+                                    if (myEpoch == sPlayEpoch) {
+                                        sIsPlaying = false;
+                                        sPlayingKey = null;
+                                    }
+                                }
+                            }
+                            @Override public void onError(String utteranceId) {
+                                synchronized (AUDIO_LOCK) {
+                                    if (myEpoch == sPlayEpoch) {
+                                        sIsPlaying = false;
+                                        sPlayingKey = null;
+                                    }
+                                }
+                            }
+                        });
+                        if (myEpoch == sPlayEpoch) {
+                            sLocalTts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "hermes_" + myEpoch);
+                        }
+                    }
+                } else {
+                    HermesLog.i("tts", "local tts init failed");
+                    showRetry(text, null);
+                }
+            });
+        });
+    }
+
+    public static void openImageGenDialog() {
+        MAIN.post(() -> {
+            final Activity act = sTopActivity.get();
+            if (act == null || act.isFinishing()) {
+                toast("Open a chat first");
+                return;
+            }
+
+            final float d = act.getResources().getDisplayMetrics().density;
+            int pad = (int) (16 * d);
+
+            LinearLayout root = new LinearLayout(act);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(pad, pad, pad, pad);
+            root.setBackgroundColor(Color.parseColor("#14141A"));
+
+            TextView title = new TextView(act);
+            title.setText("Create AI Image");
+            title.setTextColor(Color.WHITE);
+            title.setTextSize(18);
+            title.setPadding(0, 0, 0, (int) (10 * d));
+            root.addView(title);
+
+            final EditText promptInput = new EditText(act);
+            promptInput.setHint("Describe the image (e.g. cyberpunk cat in rain)");
+            promptInput.setHintTextColor(Color.parseColor("#888899"));
+            promptInput.setTextColor(Color.WHITE);
+            promptInput.setMinLines(2);
+            promptInput.setMaxLines(4);
+            GradientDrawable inputBg = new GradientDrawable();
+            inputBg.setColor(Color.parseColor("#1F1F29"));
+            inputBg.setCornerRadius(10 * d);
+            inputBg.setStroke((int) d, Color.parseColor("#353548"));
+            promptInput.setBackground(inputBg);
+            promptInput.setPadding((int) (12 * d), (int) (10 * d), (int) (12 * d), (int) (10 * d));
+            root.addView(promptInput);
+
+            final Spinner modeSpinner = new Spinner(act);
+            String[] modes = new String[] {
+                "Flux Square (1024x1024)",
+                "Flux Portrait (768x1024)",
+                "Flux Landscape (1024x768)",
+                "AI Horde SDXL (Free)"
+            };
+            ArrayAdapter<String> adapter = new ArrayAdapter<>(act, android.R.layout.simple_spinner_dropdown_item, modes);
+            modeSpinner.setAdapter(adapter);
+            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            spLp.topMargin = (int) (10 * d);
+            root.addView(modeSpinner, spLp);
+
+            final ProgressBar progress = new ProgressBar(act);
+            progress.setVisibility(View.GONE);
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            pbLp.gravity = Gravity.CENTER_HORIZONTAL;
+            pbLp.topMargin = (int) (10 * d);
+            root.addView(progress, pbLp);
+
+            final TextView statusTv = new TextView(act);
+            statusTv.setTextColor(Color.parseColor("#AAAACC"));
+            statusTv.setTextSize(12);
+            statusTv.setVisibility(View.GONE);
+            statusTv.setPadding(0, (int) (6 * d), 0, (int) (6 * d));
+            root.addView(statusTv);
+
+            final ImageView previewIv = new ImageView(act);
+            previewIv.setVisibility(View.GONE);
+            previewIv.setAdjustViewBounds(true);
+            previewIv.setMaxHeight((int) (280 * d));
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            ivLp.topMargin = (int) (10 * d);
+            root.addView(previewIv, ivLp);
+
+            LinearLayout actionRow = new LinearLayout(act);
+            actionRow.setOrientation(LinearLayout.HORIZONTAL);
+            actionRow.setGravity(Gravity.END);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowLp.topMargin = (int) (12 * d);
+
+            final Button saveBtn = new Button(act);
+            saveBtn.setText("Save");
+            saveBtn.setVisibility(View.GONE);
+            actionRow.addView(saveBtn);
+
+            final Button shareBtn = new Button(act);
+            shareBtn.setText("Share");
+            shareBtn.setVisibility(View.GONE);
+            actionRow.addView(shareBtn);
+
+            final Button genBtn = new Button(act);
+            genBtn.setText("Generate");
+            actionRow.addView(genBtn);
+            root.addView(actionRow, rowLp);
+
+            ScrollView scroll = new ScrollView(act);
+            scroll.addView(root);
+
+            final Bitmap[] lastBitmap = new Bitmap[1];
+            final byte[][] lastBytes = new byte[1][];
+
+            final AlertDialog dlg = new AlertDialog.Builder(act)
+                    .setView(scroll)
+                    .setNegativeButton("Close", null)
+                    .create();
+
+            genBtn.setOnClickListener(v -> {
+                final String prompt = promptInput.getText().toString().trim();
+                if (prompt.isEmpty()) {
+                    toast("Enter a prompt");
+                    return;
+                }
+                final int idx = modeSpinner.getSelectedItemPosition();
+                genBtn.setEnabled(false);
+                saveBtn.setVisibility(View.GONE);
+                shareBtn.setVisibility(View.GONE);
+                progress.setVisibility(View.VISIBLE);
+                statusTv.setVisibility(View.VISIBLE);
+                statusTv.setText("Generating real image...");
+
+                EXEC.execute(() -> {
+                    byte[] imgBytes = null;
+                    String errMsg = null;
+                    try {
+                        if (idx == 3) {
+                            imgBytes = generateViaHorde(prompt, statusTv);
+                        } else {
+                            int w = (idx == 1) ? 768 : 1024;
+                            int h = (idx == 2) ? 768 : 1024;
+                            imgBytes = generateViaPollinations(prompt, w, h);
+                            if (imgBytes == null) {
+                                MAIN.post(() -> statusTv.setText("Pollinations busy, trying AI Horde..."));
+                                imgBytes = generateViaHorde(prompt, statusTv);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        errMsg = t.getMessage();
+                    }
+
+                    final byte[] finalBytes = imgBytes;
+                    final String finalErr = errMsg;
+                    final Bitmap bmp = (finalBytes != null && finalBytes.length > 256)
+                            ? BitmapFactory.decodeByteArray(finalBytes, 0, finalBytes.length) : null;
+
+                    MAIN.post(() -> {
+                        progress.setVisibility(View.GONE);
+                        genBtn.setEnabled(true);
+                        if (bmp != null) {
+                            lastBitmap[0] = bmp;
+                            lastBytes[0] = finalBytes;
+                            previewIv.setImageBitmap(bmp);
+                            previewIv.setVisibility(View.VISIBLE);
+                            saveBtn.setVisibility(View.VISIBLE);
+                            shareBtn.setVisibility(View.VISIBLE);
+                            statusTv.setText("Generated " + bmp.getWidth() + "x" + bmp.getHeight());
+                        } else {
+                            statusTv.setText("Failed: " + (finalErr != null ? finalErr : "No image returned"));
+                        }
+                    });
+                });
+            });
+
+            saveBtn.setOnClickListener(v -> {
+                if (lastBitmap[0] == null) return;
+                saveImageToGallery(act, lastBitmap[0]);
+            });
+
+            shareBtn.setOnClickListener(v -> {
+                if (lastBytes[0] == null) return;
+                shareGeneratedImage(act, lastBytes[0]);
+            });
+
+            dlg.show();
+        });
+    }
+
+    private static byte[] generateViaPollinations(String prompt, int w, int h) throws Exception {
+        String urlStr = "https://image.pollinations.ai/prompt/"
+                + URLEncoder.encode(prompt, "UTF-8")
+                + "?width=" + w + "&height=" + h + "&nologo=true&model=flux&seed="
+                + (System.currentTimeMillis() % 1000000L);
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setConnectTimeout(20000);
+        conn.setReadTimeout(60000);
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+        int code = conn.getResponseCode();
+        if (code != 200) return null;
+        return readAll(conn.getInputStream());
+    }
+
+    private static byte[] generateViaHorde(String prompt, final TextView statusTv) throws Exception {
+        URL u = new URL("https://stablehorde.net/api/v2/generate/async");
+        HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("apikey", "0000000000");
+
+        JSONObject params = new JSONObject();
+        params.put("width", 512);
+        params.put("height", 512);
+        params.put("steps", 20);
+        params.put("n", 1);
+
+        JSONObject body = new JSONObject();
+        body.put("prompt", prompt);
+        body.put("params", params);
+        body.put("nsfw", false);
+
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(body.toString().getBytes("UTF-8"));
+        }
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) return null;
+        JSONObject submitResp = new JSONObject(new String(readAll(conn.getInputStream()), "UTF-8"));
+        String id = submitResp.optString("id", "");
+        if (id.isEmpty()) return null;
+
+        for (int i = 0; i < 45; i++) {
+            Thread.sleep(2000);
+            HttpURLConnection check = (HttpURLConnection) new URL(
+                    "https://stablehorde.net/api/v2/generate/status/" + id).openConnection();
+            check.setConnectTimeout(10000);
+            check.setReadTimeout(15000);
+            JSONObject st = new JSONObject(new String(readAll(check.getInputStream()), "UTF-8"));
+            final int waitSec = st.optInt("wait_time", 0);
+            MAIN.post(() -> statusTv.setText("AI Horde queue... (~" + waitSec + "s)"));
+            if (st.optBoolean("done", false)) {
+                JSONArray gens = st.optJSONArray("generations");
+                if (gens != null && gens.length() > 0) {
+                    String img = gens.getJSONObject(0).optString("img", "");
+                    if (img.startsWith("http")) {
+                        HttpURLConnection dl = (HttpURLConnection) new URL(img).openConnection();
+                        dl.setConnectTimeout(15000);
+                        dl.setReadTimeout(30000);
+                        return readAll(dl.getInputStream());
+                    } else if (!img.isEmpty()) {
+                        return Base64.decode(img, Base64.DEFAULT);
+                    }
+                }
+                break;
+            }
+        }
+        return null;
+    }
+
+    private static byte[] readAll(InputStream is) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+        is.close();
+        return bos.toByteArray();
+    }
+
+    private static void saveImageToGallery(Activity act, Bitmap bmp) {
+        EXEC.execute(() -> {
+            try {
+                String name = "Hermes_" + System.currentTimeMillis() + ".png";
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                cv.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                if (Build.VERSION.SDK_INT >= 29) {
+                    cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Hermes");
+                }
+                Uri uri = act.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                if (uri != null) {
+                    try (OutputStream os = act.getContentResolver().openOutputStream(uri)) {
+                        bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
+                    }
+                    toast("Saved to Pictures/Hermes");
+                }
+            } catch (Throwable t) {
+                toast("Save failed: " + t.getMessage());
+            }
+        });
+    }
+
+    private static void shareGeneratedImage(Activity act, byte[] pngBytes) {
+        try {
+            File dir = new File(act.getCacheDir(), "previews");
+            if (!dir.exists()) dir.mkdirs();
+            File f = new File(dir, "hermes_gen_" + System.currentTimeMillis() + ".png");
+            try (FileOutputStream fos = new FileOutputStream(f)) {
+                fos.write(pngBytes);
+            }
+            Uri uri = FileProvider.getUriForFile(act, "ai.nousresearch.hermes.mobile.files", f);
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("image/png");
+            intent.putExtra(Intent.EXTRA_STREAM, uri);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            act.startActivity(Intent.createChooser(intent, "Share generated image"));
+        } catch (Throwable t) {
+            toast("Share failed: " + t.getMessage());
+        }
+    }
+
+    // WaveformView: draws RMS bars from decoded PCM
+    private static class WaveformView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float d;
+        private float[] waveformData;
+        private int playbackPos = -1; // -1 = not playing, 0..waveformData.length-1 = current bar
+        private final int barColor = 0xFF4C7DF0;
+        private final int barColorPlayed = 0xFF0000E8;
+        private final int barColorFuture = 0xFFE3E3DC;
+
+        public WaveformView(Context context) {
+            super(context);
+            d = context.getResources().getDisplayMetrics().density;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        public void setWaveformData(float[] data) {
+            this.waveformData = data;
+            invalidate();
+        }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent event) {
+            if (waveformData == null || waveformData.length == 0 || sMediaPlayer == null || sAudioDurationMs <= 0) return false;
+            if (event.getAction() == android.view.MotionEvent.ACTION_UP || event.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                int n = waveformData.length;
+                float x = event.getX();
+                int width = getWidth();
+                // Same slot geometry as onDraw: bar i owns [i*slot, (i+1)*slot).
+                float slot = width / (float) n;
+                int i = (int) (x / slot);
+                if (i < 0) i = 0;
+                if (i >= n) i = n - 1;
+                setPlaybackPosition(i);
+                int seekPos = (int) (sAudioDurationMs * ((i + 0.5f) / n));
+                try { sMediaPlayer.seekTo(seekPos); } catch (Throwable ignored) {}
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
+
+        public void setPlaybackPosition(int pos) {
+            this.playbackPos = pos;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (waveformData == null || waveformData.length == 0) return;
+
+            int width = getWidth();
+            int height = getHeight();
+            if (width <= 0 || height <= 0) return;
+            int n = waveformData.length;
+            float slot = width / (float) n;
+            float gap = Math.max(1f, slot * 0.25f);
+            float barW = Math.max(1f, slot - gap);
+            float maxBarHeight = Math.max(barW, height * 0.9f);
+            float centerY = height / 2f;
+            // left-aligned (reference: bars start at left edge)
+            float x = 0;
+            // Find max RMS for normalization
+            float maxRms = 0.001f;
+            for (float v : waveformData) if (v > maxRms) maxRms = v;
+
+            for (int i = 0; i < n; i++) {
+                float rms = waveformData[i];
+                float barHeight = Math.max(2f, (rms / maxRms) * maxBarHeight);
+                float top = centerY - barHeight / 2f;
+                float bottom = centerY + barHeight / 2f;
+                if (playbackPos >= 0 && i <= playbackPos) {
+                    paint.setColor(barColorPlayed);
+                } else {
+                    paint.setColor(barColorFuture);
+                }
+                float radius = Math.min(barW, barHeight) / 2f;
+                canvas.drawRoundRect(x, top, x + barW, bottom, radius, radius, paint);
+                x += slot;
+            }
+        }
+    }
+}

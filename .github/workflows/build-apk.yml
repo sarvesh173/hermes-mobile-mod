@@ -1,0 +1,165 @@
+name: Build Hermes Mod APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hermes-mod-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Assemble Hermes Mod APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configure Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+
+      - name: Restore signing keystore from secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.HERMES_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p keystore
+            printf '%s' "$KEYSTORE_B64" | base64 -d > keystore/hermesmod.jks
+          else
+            echo "No HERMES_KEYSTORE_B64 secret: the build will produce an unsigned APK."
+          fi
+
+      - name: Configure SSH for the private base-APK mirror
+        env:
+          BASE_APK_SSH_KEY: ${{ secrets.BASE_APK_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_APK_SSH_KEY" ]; then
+            echo "BASE_APK_SSH_KEY secret is not set: cannot fetch the base APK." >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$BASE_APK_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Fetch base APK
+        env:
+          BASE_APK_REPO: ${{ vars.BASE_APK_REPO }}
+          BASE_APK_SHA256: ${{ vars.BASE_APK_SHA256 }}
+        run: |
+          set -euo pipefail
+          REPO="${BASE_APK_REPO:-sarvesh173/hermes-mobile-base-apk}"
+          rm -rf "$RUNNER_TEMP/base-apk"
+          git clone --depth 1 "git@github.com:${REPO}.git" "$RUNNER_TEMP/base-apk"
+          cat "$RUNNER_TEMP"/base-apk/part-* > "$RUNNER_TEMP/base.apk"
+          if [ -n "${BASE_APK_SHA256:-}" ]; then
+            echo "${BASE_APK_SHA256}  $RUNNER_TEMP/base.apk" | sha256sum -c -
+          fi
+          echo "Base APK size: $(du -h "$RUNNER_TEMP/base.apk" | cut -f1)"
+          echo "BASE_APK=$RUNNER_TEMP/base.apk" >> $GITHUB_ENV
+          echo "SOURCE_PATCHES_DIR=$RUNNER_TEMP/base-apk/smali_patches" >> $GITHUB_ENV
+
+      - name: Build, align and sign APK
+        env:
+          HERMES_MOBILE_TTS_KEY: ${{ secrets.HERMES_MOBILE_TTS_KEY }}
+          HERMES_KS_PASS: ${{ secrets.HERMES_KS_PASS }}
+        run: |
+          set -euo pipefail
+          export HERMES_MOD_VERSION="$(tr -d ' \n\r' < VERSION)"
+          echo "Building version ${HERMES_MOD_VERSION}"
+          chmod +x scripts/build_apk.sh
+          ./scripts/build_apk.sh
+
+      - name: Collect APK artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p build-artifacts
+          cp build/hermes-mobile-mod-*-signed.apk build-artifacts/hermes-mobile-mod-latest.apk 2>/dev/null || \
+          cp build/hermes-mobile-mod-*-unsigned.apk build-artifacts/hermes-mobile-mod-latest.apk
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            cp build-artifacts/hermes-mobile-mod-latest.apk "build-artifacts/hermes-mobile-mod-${TAG_NAME}.apk"
+          fi
+          ls -lh build-artifacts/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: hermes-mobile-mod-${{ github.sha }}
+          path: build-artifacts/*.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+      - name: Publish Rolling Latest Release (push builds)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-build
+          name: "Hermes Mobile Mod - Latest Build"
+          body: |
+            Automated cloud build from `${{ github.ref_name }}` @ ${{ github.sha }}.
+
+            Install: download `hermes-mobile-mod-latest.apk` and sideload it.
+          files: build-artifacts/hermes-mobile-mod-latest.apk
+          draft: false
+          prerelease: false
+          make_latest: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compose Release Notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          TAG_NAME="${GITHUB_REF#refs/tags/}"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          {
+            echo "## Hermes Mobile Mod ${TAG_NAME}"
+            echo
+            echo "Smali-overlay build of the Hermes Mobile app with per-message cloud TTS,"
+            echo "a compact waveform player and background auto-download."
+            echo
+            echo "### Install"
+            echo
+            echo "Download \`hermes-mobile-mod-${TAG_NAME}.apk\` and sideload it."
+            echo
+            echo "### Changes in this release"
+            echo
+            git log --no-merges --pretty=format:'- %s (%h)' "${TAG_NAME}^..${TAG_NAME}" || true
+            echo
+          } > "${NOTES_FILE}"
+          cat "${NOTES_FILE}"
+
+      - name: Publish Versioned Release (v* tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build-artifacts/hermes-mobile-mod-*.apk
+          body_path: ${{ runner.temp }}/release-notes.md
+          name: Hermes Mobile Mod ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

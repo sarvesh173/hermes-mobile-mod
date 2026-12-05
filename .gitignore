@@ -1,0 +1,21 @@
+# Secrets & keys (NEVER COMMIT)
+.env
+.env.*
+*.jks
+*.keystore
+*.pem
+*.key
+keystore/
+
+# Build output
+build/
+smali_out/
+apktool.jar
+*.apk
+*.aab
+.gradle/
+
+# Editors / OS
+.DS_Store
+.idea/
+*.iml

@@ -1,0 +1,1 @@
+public enum ej7 {}
