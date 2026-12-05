@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: hermes-mod-${{ github.ref }}
@@ -37,6 +37,7 @@ jobs:
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
 
       - name: Restore signing keystore from secrets
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.HERMES_KEYSTORE_B64 }}
         run: |
@@ -48,6 +49,7 @@ jobs:
           fi
 
       - name: Configure SSH for the private base-APK mirror
+        if: github.event_name != 'pull_request'
         env:
           BASE_APK_SSH_KEY: ${{ secrets.BASE_APK_SSH_KEY }}
         run: |
@@ -62,6 +64,7 @@ jobs:
           ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
 
       - name: Fetch base APK
+        if: github.event_name != 'pull_request'
         env:
           BASE_APK_REPO: ${{ vars.BASE_APK_REPO }}
           BASE_APK_SHA256: ${{ vars.BASE_APK_SHA256 }}
@@ -79,6 +82,7 @@ jobs:
           echo "SOURCE_PATCHES_DIR=$RUNNER_TEMP/base-apk/smali_patches" >> $GITHUB_ENV
 
       - name: Build, align and sign APK
+        if: github.event_name != 'pull_request'
         env:
           HERMES_MOBILE_TTS_KEY: ${{ secrets.HERMES_MOBILE_TTS_KEY }}
           HERMES_KS_PASS: ${{ secrets.HERMES_KS_PASS }}
@@ -90,6 +94,7 @@ jobs:
           ./scripts/build_apk.sh
 
       - name: Collect APK artifacts
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           mkdir -p build-artifacts
@@ -102,6 +107,7 @@ jobs:
           ls -lh build-artifacts/
 
       - name: Upload APK artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
@@ -113,6 +119,8 @@ jobs:
 
       - name: Publish Rolling Latest Release (push builds)
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+        permissions:
+          contents: write
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-build
@@ -129,7 +137,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Compose Release Notes
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         run: |
           set -euo pipefail
           TAG_NAME="${GITHUB_REF#refs/tags/}"
@@ -152,7 +160,9 @@ jobs:
           cat "${NOTES_FILE}"
 
       - name: Publish Versioned Release (v* tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        permissions:
+          contents: write
         uses: softprops/action-gh-release@v2
         with:
           files: build-artifacts/hermes-mobile-mod-*.apk

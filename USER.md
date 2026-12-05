@@ -61,9 +61,7 @@ Nothing is hardcoded per host in the normal case: the mod reads the base URL and
 own saved server list (`HermesBridge.java:75-121`), so **add your server in the app exactly as you do for
 chat** and Speak uses the same address. `profile=default` unless you run multiple Hermes profiles.
 
-Build-time fallback: `FALLBACK_BASE` (`HermesBridge.java:75`) is used only if that lookup fails. Set it to
-your URL before building if you want a fallback; otherwise leave it and make sure the app has an instance
-saved.
+Build-time fallback: `FALLBACK_BASE` ships empty (`""`). Leave it empty unless you intend to hardcode your own host at build time; with no saved instance, TTS fails closed with "no paired server for TTS".
 
 ## Use
 
@@ -94,8 +92,8 @@ Lines are prefixed `I/tts:`. These are the ones that matter:
 | `bridge threw java.net.ConnectException` | `bridge threw java.net.ConnectException: failed to connect to /<ip>:<port>` | wrong host/port, or phone not on that network |
 | `bridge threw java.net.UnknownHostException` | `bridge threw java.net.UnknownHostException: Unable to resolve host "<name>"` | use the IP, or fix DNS on the phone |
 | `bridge threw java.net.SocketTimeoutException` | `bridge threw java.net.SocketTimeoutException: timeout` | read timeout (45 s) hit — slow provider |
-| Wrong server used | `endpoint <base> token=true` (or `token=false`) | `<base>` is not your server → edit the saved instance |
-| No saved instance | `endpoint lookup failed: …` | app has no server entry; add one, or set `FALLBACK_BASE` |
+| Wrong server used | `endpoint=<configured> tokenLen=<n> cookies=<n>` | the configured endpoint is not your server → edit the saved instance (host is redacted in logs; check the app's saved server entry) |
+| No saved instance | `endpoint lookup failed: …` | app has no server entry; add one in the app (the shipped `FALLBACK_BASE` is empty) |
 | Audio plays, nothing in Music | `save failed: …` | MediaStore insert failed (permissions / storage) |
 | Plays but silent | `bridge ok audio/ogg 5108` then `play error what=1 extra=-1004` | decoder refused the bytes (truncated or wrong mime) |
 | Tap says "Audio stopped", nothing plays | no `play ` line after `bridge ok` | stale state; reopen the chat (fixed in mod 1.5.3) |
@@ -104,10 +102,10 @@ Lines are prefixed `I/tts:`. These are the ones that matter:
 
 ## Updating and signing
 
-In-place updates need the same key that signed the installed app, or Android refuses. Keep
-`keystore/hermesmod.jks` (and its password) somewhere safe and reuse it for every build; losing it means
-every user uninstalls and loses app data. Version fields live in `scripts/build_apk.sh` (`:44` versionName,
-`:74` output name) — bump both.
+In-place updates need the same key that signed the installed app, or Android refuses. Keep your own
+keystore (outside git) and its password somewhere safe and reuse it for every build via
+`HERMES_KEYSTORE` / `HERMES_KS_PASS`; losing it means every user uninstalls and loses app data. The
+version lives in the `VERSION` file (read by `scripts/build_apk.sh`).
 
 ## Cost and limits
 

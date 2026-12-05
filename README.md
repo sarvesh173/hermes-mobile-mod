@@ -12,7 +12,7 @@ No root, no Xposed. The project decodes the upstream APK with apktool, applies t
 
 ## Download
 
-Latest signed build: [v1.7.7](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/v1.7.7) — `hermes-mobile-mod-v1.7.7.apk` (109 MB, `versionName 1.7.7`, `minSdk 29`).
+Latest signed build: [v1.7.8](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/v1.7.8) — `hermes-mobile-mod-v1.7.8.apk` (109 MB, `versionName 1.7.8`, `minSdk 29`).
 
 Rolling build: [Latest Build](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/latest-build).
 
@@ -84,7 +84,7 @@ Push to `main` or `master`, or run the workflow manually:
 
 **Actions → Build Signed Hermes Mod APK → Run workflow**
 
-`.github/workflows/build-apk.yml` checks out the repo, sets up Temurin JDK 17, runs `scripts/build_apk.sh`, uploads the APK as a build artifact (30 days), and publishes a release tagged `v7-<run_number>` with the signed APK attached. The workflow needs `contents: write`, already declared.
+`.github/workflows/build-apk.yml` checks out the repo, sets up Temurin JDK 17, runs `scripts/build_apk.sh`, uploads the APK as a build artifact (30 days), and publishes releases (`latest-build` on branch pushes, `v*` tags for versioned releases). Signing and publishing run only on `push` / `workflow_dispatch` — `pull_request` builds are compile-only with no secrets and no `contents: write`.
 
 ### Local
 
@@ -110,7 +110,7 @@ The script:
 3. rebuilds `smali_out/` with apktool;
 4. patches `versionName` inside the binary manifest (same-length UTF-16 replacement — it asserts exactly one match);
 5. replaces any existing `classes4.dex` and injects the new one;
-6. zipaligns at 4 bytes and signs with `keystore/hermesmod.jks`.
+6. zipaligns at 4 bytes and signs when `HERMES_KEYSTORE` + `HERMES_KS_PASS` are set (otherwise writes an unsigned APK).
 
 Output: `build/hermes-mobile-mod-v50-signed.apk` (the output filename is fixed in the script; change it there if you fork). The script ends with `aapt2 dump badging`, `apksigner verify --print-certs`, and `ls -lh` so you can see exactly what you built.
 
@@ -188,7 +188,7 @@ Use HTTPS, or a private network such as Tailscale. The audio and the reply text 
 
 Read this before you publish a fork or hand someone an APK.
 
-- **The keystore in this repo is a test key.** `keystore/hermesmod.jks` is committed, and its password is in `scripts/build_apk.sh`. It provides zero authenticity: anyone with the repo can sign an "update" that Android will accept over a build signed with the same key. Generate your own key before distributing anything, keep it and its password out of git, and sign every release with it:
+- **No signing key or password is committed.** `keystore/hermesmod.jks` is not in this repo (it is gitignored); `scripts/build_apk.sh` reads `HERMES_KEYSTORE` / `HERMES_KS_PASS` / `HERMES_KEY_PASS` from the environment and writes an unsigned APK when they are absent. Generate your own key before distributing anything, keep it and its password out of git, and sign every release with it:
 
   ```bash
   keytool -genkeypair -v -keystore my-release.jks -alias hermesmod \
@@ -199,9 +199,11 @@ Read this before you publish a fork or hand someone an APK.
 
 - **The bearer key is a build input, not a source constant.** `hermes_mod/src/HermesBridge.java` reads `BuildConfig.MOBILE_TTS_KEY`, and `scripts/build_apk.sh` generates that class from the `HERMES_MOBILE_TTS_KEY` environment variable (empty default). Nothing is committed. Still: anything compiled into an APK is extractable, so treat the key as a shared secret between your phone and your own server, and never reuse your dashboard password or a provider API key here.
 
-- **Check the fallback host.** `FALLBACK_BASE` in the same file is only used when the app's own instance lookup fails. Point it at your own server or clear it, so a build never ships someone else's host.
+- **Check the fallback host.** `FALLBACK_BASE` in the same file ships empty (`""`). Leave it empty unless you intend to hardcode your own host at build time — with no paired app instance, TTS fails closed with "no paired server for TTS" instead of silently calling someone else's server.
 
 - **The mod forwards the credential the app already stores** as `X-Hermes-Session-Token`. It adds no Android permissions, but it does write audio to `Music/Hermes` and generated images to `Pictures/Hermes` through MediaStore. A patched app holding your session token deserves the same care as the real one: install only APKs you built or downloaded from this repo's Releases, and prefer a private network over plain HTTP.
+
+- **Diagnostics are redacted, but redact again before sharing.** Logs no longer print the resolved endpoint host, session token, or bearer key. Connection-failure exception text can still include the host/IP, so redact logs before posting them publicly.
 
 ## Cost and limits
 

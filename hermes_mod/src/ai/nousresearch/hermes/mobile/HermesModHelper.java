@@ -13,7 +13,10 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ShapeDrawable;
+import android.graphics.drawable.shapes.PathShape;
 import android.media.AudioAttributes;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
@@ -97,8 +100,9 @@ public final class HermesModHelper {
 
     private static volatile View sBarView = null;
     private static volatile TextView sBarText = null;
-    private static volatile TextView sBarPlay = null;
+    private static volatile View sBarPlay = null;
     private static volatile TextView sBarSpeed = null;
+    private static volatile View sBarWaveform = null;
     private static volatile Handler sBarTimer = null;
     private static volatile float sPlaybackSpeed = 1.0f;
 
@@ -479,26 +483,23 @@ public final class HermesModHelper {
                 int pad = (int) (10 * d);
                 bar.setPadding(pad, (int) (6 * d), pad, (int) (6 * d));
 
-                // Play / Pause (rounded, no default Button background)
-                TextView play = new TextView(act);
-                play.setText("\u25B6");
-                play.setTextSize(16);
-                play.setTextColor(0xFF1C1B1F);
-                play.setGravity(Gravity.CENTER);
-                play.setWidth((int) (30 * d));
-                play.setHeight((int) (30 * d));
-                play.setContentDescription("Play");
+                // Play / Pause (vector icon, no unicode glyph)
+                android.widget.ImageView play = new android.widget.ImageView(act);
+                play.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+                play.setPadding((int)(7*d), (int)(7*d), (int)(7*d), (int)(7*d));
+                play.setContentDescription("Play or pause");
                 GradientDrawable playBg = new GradientDrawable();
                 playBg.setShape(GradientDrawable.OVAL);
                 playBg.setColor(0xFFF2F2F7);
                 play.setBackground(playBg);
                 play.setOnClickListener(v -> togglePlayPause());
                 sBarPlay = play;
-                bar.addView(play);
+                bar.addView(play, new LinearLayout.LayoutParams((int)(32*d), (int)(32*d)));
 
                 // Waveform (remaining width, weight 1)
                 WaveformView waveformView = new WaveformView(act);
                 waveformView.setTag("waveform_view");
+                sBarWaveform = waveformView;
                 bar.addView(waveformView, new LinearLayout.LayoutParams(0, (int) (36 * d), 1f));
 
                 // Timestamp
@@ -513,6 +514,8 @@ public final class HermesModHelper {
                 TextView speed = new TextView(act);
                 speed.setText(fmtSpeed(sPlaybackSpeed));
                 speed.setTextSize(11);
+                speed.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                speed.setIncludeFontPadding(false);
                 speed.setTextColor(0xFF0000E8);
                 speed.setPadding((int)(8*d), (int)(4*d), (int)(8*d), (int)(4*d));
                 GradientDrawable speedBg = new GradientDrawable();
@@ -561,9 +564,18 @@ public final class HermesModHelper {
                                 try { playing = sMediaPlayer.isPlaying(); } catch (Throwable ignored) {}
                             }
                         }
+                        if (dur > 0) sAudioDurationMs = dur;
                         if (sBarText != null) sBarText.setText(fmtTime(pos) + " / " + fmtTime(dur));
-                        if (sBarPlay != null) sBarPlay.setText(playing ? "\u275A\u275A" : "\u25B6");
-                        timer.postDelayed(this, 250);
+                        if (sBarPlay instanceof android.widget.ImageView) {
+                            ((android.widget.ImageView) sBarPlay).setImageDrawable(playPauseDrawable(playing));
+                        }
+                        if (dur > 0 && sWaveformData != null && sBarWaveform instanceof WaveformView) {
+                            float idx = (float) pos * sWaveformData.length / (float) dur;
+                            if (idx < 0f) idx = 0f;
+                            if (idx > sWaveformData.length) idx = sWaveformData.length;
+                            ((WaveformView) sBarWaveform).setPlaybackPosition(idx);
+                        }
+                        timer.postDelayed(this, 120);
                     }
                 });
             } catch (Throwable t) { HermesLog.w("ui", "playback bar failed", t); hidePlaybackBar(); }
@@ -598,7 +610,25 @@ public final class HermesModHelper {
     }
 
     private static String fmtSpeed(float s) {
-        return (s == 1.0f) ? "1x" : String.format(Locale.US, "%gx", s);
+        if (s == 1.0f) return "1x";
+        if (s == Math.floor(s)) return Integer.toString((int) s) + "x";
+        return String.format(Locale.US, "%.2f", s).replaceAll("0+$", "").replaceAll("\\.$", "") + "x";
+    }
+
+    private static android.graphics.drawable.Drawable playPauseDrawable(boolean playing) {
+        Path p = new Path();
+        if (playing) {
+            p.moveTo(0.35f, 0.25f); p.lineTo(0.49f, 0.25f); p.lineTo(0.49f, 0.75f); p.lineTo(0.35f, 0.75f); p.close();
+            p.moveTo(0.51f, 0.25f); p.lineTo(0.65f, 0.25f); p.lineTo(0.65f, 0.75f); p.lineTo(0.51f, 0.75f); p.close();
+        } else {
+            p.moveTo(0.38f, 0.28f); p.lineTo(0.72f, 0.50f); p.lineTo(0.38f, 0.72f); p.close();
+        }
+        ShapeDrawable sd = new ShapeDrawable(new PathShape(p, 1f, 1f));
+        sd.getPaint().setColor(0xFF1C1B1F);
+        sd.getPaint().setStyle(Paint.Style.FILL);
+        sd.setIntrinsicWidth(18);
+        sd.setIntrinsicHeight(18);
+        return sd;
     }
 
     private static void hidePlaybackBar() {
@@ -613,6 +643,7 @@ public final class HermesModHelper {
             sBarText = null;
             sBarPlay = null;
             sBarSpeed = null;
+            sBarWaveform = null;
         });
     }
 
@@ -1018,15 +1049,6 @@ public final class HermesModHelper {
                     sLastHighlightedWord = wordIndex;
                     updateWordHighlight(wordIndex);
                 }
-                // Update waveform view position
-                if (sWaveformData != null && sBarView != null) {
-                    View wfView = sBarView.findViewWithTag("waveform_view");
-                    if (wfView instanceof WaveformView) {
-                        int barIndex = (int) (progress * sWaveformData.length);
-                        if (barIndex >= sWaveformData.length) barIndex = sWaveformData.length - 1;
-                        ((WaveformView) wfView).setPlaybackPosition(barIndex);
-                    }
-                }
                 sHighlightTimer.postDelayed(this, 250);
             }
         });
@@ -1049,9 +1071,10 @@ public final class HermesModHelper {
         // This will be called when waveform data is ready to add the waveform view
         // The bar is already showing, we just need to add the waveform view if not present
         if (sBarView != null && sWaveformData != null) {
-            View wfView = sBarView.findViewWithTag("waveform_view");
+            View wfView = sBarWaveform != null ? sBarWaveform : sBarView.findViewWithTag("waveform_view");
             if (wfView instanceof WaveformView) {
                 ((WaveformView) wfView).setWaveformData(sWaveformData);
+                sBarWaveform = wfView;
             }
             View textView = sBarView.findViewWithTag("playback_text");
             if (textView instanceof TextView && sSpannableText != null) {
@@ -1415,8 +1438,7 @@ public final class HermesModHelper {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float d;
         private float[] waveformData;
-        private int playbackPos = -1; // -1 = not playing, 0..waveformData.length-1 = current bar
-        private final int barColor = 0xFF4C7DF0;
+        private float playbackPos = -1f; // played edge in bar units, 0..n; bar i fully played iff i < edge
         private final int barColorPlayed = 0xFF0000E8;
         private final int barColorFuture = 0xFFE3E3DC;
 
@@ -1444,7 +1466,7 @@ public final class HermesModHelper {
                 int i = (int) (x / slot);
                 if (i < 0) i = 0;
                 if (i >= n) i = n - 1;
-                setPlaybackPosition(i);
+                setPlaybackPosition(i + 0.5f);
                 int seekPos = (int) (sAudioDurationMs * ((i + 0.5f) / n));
                 try { sMediaPlayer.seekTo(seekPos); } catch (Throwable ignored) {}
                 return true;
@@ -1452,7 +1474,7 @@ public final class HermesModHelper {
             return super.onTouchEvent(event);
         }
 
-        public void setPlaybackPosition(int pos) {
+        public void setPlaybackPosition(float pos) {
             this.playbackPos = pos;
             invalidate();
         }
@@ -1482,7 +1504,7 @@ public final class HermesModHelper {
                 float barHeight = Math.max(2f, (rms / maxRms) * maxBarHeight);
                 float top = centerY - barHeight / 2f;
                 float bottom = centerY + barHeight / 2f;
-                if (playbackPos >= 0 && i <= playbackPos) {
+                if (playbackPos >= 0f && i < playbackPos) {
                     paint.setColor(barColorPlayed);
                 } else {
                     paint.setColor(barColorFuture);
@@ -1490,6 +1512,22 @@ public final class HermesModHelper {
                 float radius = Math.min(barW, barHeight) / 2f;
                 canvas.drawRoundRect(x, top, x + barW, bottom, radius, radius, paint);
                 x += slot;
+            }
+            // Fractional progress edge: partially played bar up to the exact playhead.
+            if (playbackPos >= 0f && playbackPos < n) {
+                int i = (int) playbackPos;
+                float frac = playbackPos - i;
+                if (frac > 0.01f && i < n) {
+                    float rms = waveformData[i];
+                    float barHeight = Math.max(2f, (rms / maxRms) * maxBarHeight);
+                    float top = centerY - barHeight / 2f;
+                    float bottom = centerY + barHeight / 2f;
+                    float bx = i * slot;
+                    float bw = barW * frac;
+                    paint.setColor(barColorPlayed);
+                    float radius = Math.min(Math.max(bw, 1f), barHeight) / 2f;
+                    canvas.drawRoundRect(bx, top, bx + Math.max(1f, bw), bottom, radius, radius, paint);
+                }
             }
         }
     }

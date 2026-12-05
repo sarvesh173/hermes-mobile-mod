@@ -147,7 +147,7 @@ public final class HermesBridge {
                 if (raw instanceof java.util.List) cookies = ((java.util.List<?>) raw).size();
             } catch (Throwable ignored) {}
             sResolved = true;
-            HermesLog.i("tts", "endpoint " + sBase + " tokenLen=" + (sToken == null ? -1 : sToken.length())
+            HermesLog.i("tts", "endpoint=" + (sBase == null || sBase.isEmpty() ? "<unset>" : "<configured>") + " tokenLen=" + (sToken == null ? -1 : sToken.length())
                     + " cookies=" + cookies);
         } catch (Throwable t) {
             HermesLog.i("tts", "endpoint lookup failed: " + t);
