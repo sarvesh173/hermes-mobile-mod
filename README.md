@@ -84,7 +84,7 @@ Push to `main` or `master`, or run the workflow manually:
 
 **Actions → Build Signed Hermes Mod APK → Run workflow**
 
-`.github/workflows/build-apk.yml` checks out the repo, sets up Temurin JDK 17, runs `scripts/build_apk.sh`, uploads the APK as a build artifact (30 days), and publishes releases (`latest-build` on branch pushes, `v*` tags for versioned releases). Signing and publishing run only on `push` / `workflow_dispatch` — `pull_request` builds are compile-only with no secrets and no `contents: write`.
+`.github/workflows/build-apk.yml` checks out the repo, sets up Temurin JDK 17, runs `scripts/build_apk.sh`, uploads the APK as a build artifact (30 days), and publishes releases (`latest-build` on branch pushes, `v*` tags for versioned releases). Signing, secret use, and publishing are skipped on `pull_request` builds (those steps are gated off); release publishing only runs on `push` / tags.
 
 ### Local
 
