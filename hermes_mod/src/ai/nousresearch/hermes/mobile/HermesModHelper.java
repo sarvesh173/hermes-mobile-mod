@@ -486,7 +486,7 @@ public final class HermesModHelper {
                 // Play / Pause (Apple-style: transparent, no extra pill background)
                 android.widget.ImageView play = new android.widget.ImageView(act);
                 play.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
-                play.setPadding((int)(9*d), (int)(9*d), (int)(9*d), (int)(9*d));
+                play.setPadding((int)(7*d), (int)(7*d), (int)(8*d), (int)(7*d));
                 play.setContentDescription("Play or pause");
                 play.setBackground(new android.graphics.drawable.ColorDrawable(0x00000000));
                 play.setOnTouchListener((v, ev) -> {
@@ -500,7 +500,7 @@ public final class HermesModHelper {
                 });
                 play.setOnClickListener(v -> togglePlayPause());
                 sBarPlay = play;
-                bar.addView(play, new LinearLayout.LayoutParams((int)(44*d), (int)(44*d)));
+                bar.addView(play, new LinearLayout.LayoutParams((int)(48*d), (int)(48*d)));
 
                 // Waveform (remaining width, weight 1)
                 WaveformView waveformView = new WaveformView(act);
@@ -581,7 +581,7 @@ public final class HermesModHelper {
                             if (idx > sWaveformData.length) idx = sWaveformData.length;
                             ((WaveformView) sBarWaveform).setPlaybackPosition(idx);
                         }
-                        timer.postDelayed(this, 120);
+                        timer.postDelayed(this, 16);
                     }
                 });
             } catch (Throwable t) { HermesLog.w("ui", "playback bar failed", t); hidePlaybackBar(); }
@@ -624,16 +624,25 @@ public final class HermesModHelper {
     private static android.graphics.drawable.Drawable playPauseDrawable(boolean playing) {
         Path p = new Path();
         if (playing) {
-            p.addRoundRect(0.30f, 0.24f, 0.44f, 0.76f, 0.07f, 0.07f, Path.Direction.CW);
-            p.addRoundRect(0.56f, 0.24f, 0.70f, 0.76f, 0.07f, 0.07f, Path.Direction.CW);
+            // Custom pause: two tall capsules, wide gap, soft ends.
+            p.addRoundRect(0.28f, 0.20f, 0.43f, 0.80f, 0.075f, 0.075f, Path.Direction.CW);
+            p.addRoundRect(0.57f, 0.20f, 0.72f, 0.80f, 0.075f, 0.075f, Path.Direction.CW);
         } else {
-            p.moveTo(0.36f, 0.26f); p.lineTo(0.74f, 0.50f); p.lineTo(0.36f, 0.74f); p.close();
+            // Custom play: bold rounded triangle, tip softened with quadratic curve, optically centered right.
+            p.moveTo(0.34f, 0.22f);
+            p.lineTo(0.78f, 0.50f);
+            p.quadraticBezierTo(0.80f, 0.50f, 0.74f, 0.54f);
+            p.lineTo(0.34f, 0.78f);
+            p.quadraticBezierTo(0.30f, 0.78f, 0.30f, 0.72f);
+            p.lineTo(0.30f, 0.28f);
+            p.quadraticBezierTo(0.30f, 0.22f, 0.34f, 0.22f);
+            p.close();
         }
         ShapeDrawable sd = new ShapeDrawable(new PathShape(p, 1f, 1f));
         sd.getPaint().setColor(0xFF1C1B1F);
         sd.getPaint().setStyle(Paint.Style.FILL);
-        sd.setIntrinsicWidth(26);
-        sd.setIntrinsicHeight(26);
+        sd.setIntrinsicWidth(34);
+        sd.setIntrinsicHeight(34);
         return sd;
     }
 
@@ -1445,6 +1454,7 @@ public final class HermesModHelper {
         private final float d;
         private float[] waveformData;
         private float playbackPos = -1f; // played edge in bar units, 0..n; bar i fully played iff i < edge
+        private float displayedPos = -1f; // smoothed edge actually drawn (lerped toward playbackPos)
         private final int barColorPlayed = 0xFF0000E8;
         private final int barColorFuture = 0xFFE3E3DC;
 
@@ -1481,6 +1491,10 @@ public final class HermesModHelper {
         }
 
         public void setPlaybackPosition(float pos) {
+            if (pos < 0f) pos = 0f;
+            if (waveformData != null && pos > waveformData.length) pos = waveformData.length;
+            // Snap on seek / big jumps so smoothing never lags behind a tap.
+            if (displayedPos < 0f || Math.abs(pos - displayedPos) > 2.0f) displayedPos = pos;
             this.playbackPos = pos;
             invalidate();
         }
@@ -1494,6 +1508,15 @@ public final class HermesModHelper {
             int height = getHeight();
             if (width <= 0 || height <= 0) return;
             int n = waveformData.length;
+            // Smooth edge: chase the real playhead so motion is continuous, not stepped frames.
+            if (displayedPos >= 0f && playbackPos >= 0f) {
+                float diff = playbackPos - displayedPos;
+                if (Math.abs(diff) < 0.005f) displayedPos = playbackPos;
+                else displayedPos += diff * 0.35f;
+            } else if (playbackPos >= 0f) {
+                displayedPos = playbackPos;
+            }
+            float edge = displayedPos >= 0f ? displayedPos : playbackPos;
             float slot = width / (float) n;
             float gap = Math.max(1f, slot * 0.25f);
             float barW = Math.max(1f, slot - gap);
@@ -1510,7 +1533,7 @@ public final class HermesModHelper {
                 float barHeight = Math.max(2f, (rms / maxRms) * maxBarHeight);
                 float top = centerY - barHeight / 2f;
                 float bottom = centerY + barHeight / 2f;
-                if (playbackPos >= 0f && i < playbackPos) {
+                if (edge >= 0f && i < edge) {
                     paint.setColor(barColorPlayed);
                 } else {
                     paint.setColor(barColorFuture);
@@ -1520,9 +1543,9 @@ public final class HermesModHelper {
                 x += slot;
             }
             // Fractional progress edge: partially played bar up to the exact playhead.
-            if (playbackPos >= 0f && playbackPos < n) {
-                int i = (int) playbackPos;
-                float frac = playbackPos - i;
+            if (edge >= 0f && edge < n) {
+                int i = (int) edge;
+                float frac = edge - i;
                 if (frac > 0.01f && i < n) {
                     float rms = waveformData[i];
                     float barHeight = Math.max(2f, (rms / maxRms) * maxBarHeight);
