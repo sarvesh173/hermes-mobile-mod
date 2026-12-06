@@ -276,7 +276,7 @@ public final class HermesModHelper {
                 root.addView(box, flp);
                 sProgressText = tv;
             }
-            tv.setText(p + "%");
+            tv.setText((100 - p) + "%");
         } catch (Throwable t) { HermesLog.w("ui", "progress pill failed", t); }
     }
 
