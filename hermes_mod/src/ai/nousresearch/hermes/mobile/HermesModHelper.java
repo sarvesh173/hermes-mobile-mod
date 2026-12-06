@@ -212,50 +212,78 @@ public final class HermesModHelper {
 
     private static final String SPINNER_TAG = "hermes_spin";
 
-    /** Mini indeterminate spinner while cloud audio downloads. */
-    public static void showSpinner() {
-        final Activity act = sTopActivity == null ? null : sTopActivity.get();
-        if (act == null) return;
-        MAIN.post(() -> {
-            try {
-                FrameLayout root = act.findViewById(android.R.id.content);
-                if (root == null || root.findViewWithTag(SPINNER_TAG) != null) return;
+    // Real download progress: 0..100 while a TTS fetch runs, -1 = idle (no pill).
+    private static volatile int sDownloadProgress = -1;
+    private static volatile int sLastPostedPct = -1;
+    private static volatile int sProgressGen = 0;
+    private static volatile TextView sProgressText = null;
+
+    public static int getDownloadProgress() { return sDownloadProgress; }
+
+    /** Report bytes/total from any thread (HermesBridge read loop); coalesced to % steps, drawn on main. */
+    public static void setDownloadProgress(int pct) {
+        if (pct < -1) pct = -1;
+        if (pct > 100) pct = 100;
+        sDownloadProgress = pct;
+        if (pct == 0) sProgressGen++; // new download invalidates a pending finish-hide
+        if (pct == sLastPostedPct) return;
+        sLastPostedPct = pct;
+        final int p = pct;
+        MAIN.post(() -> updateProgressView(p));
+    }
+
+    /** Show 100% briefly, then hide (unless a new download started meanwhile). */
+    public static void finishDownloadProgress() {
+        setDownloadProgress(100);
+        final int gen = ++sProgressGen;
+        MAIN.postDelayed(() -> { if (sProgressGen == gen) setDownloadProgress(-1); }, 600);
+    }
+
+    private static void updateProgressView(int p) {
+        try {
+            Activity act = sTopActivity == null ? null : sTopActivity.get();
+            FrameLayout root = act == null ? null : act.findViewById(android.R.id.content);
+            if (root == null) return;
+            if (p < 0) {
+                android.view.View v = root.findViewWithTag(SPINNER_TAG);
+                if (v != null) root.removeView(v);
+                sProgressText = null;
+                return;
+            }
+            TextView tv = sProgressText;
+            if (tv == null || tv.getParent() == null) {
+                android.view.View old = root.findViewWithTag(SPINNER_TAG);
+                if (old != null) root.removeView(old);
                 float d = act.getResources().getDisplayMetrics().density;
                 LinearLayout box = new LinearLayout(act);
                 box.setTag(SPINNER_TAG);
                 box.setGravity(android.view.Gravity.CENTER);
-                int pad = (int) (8 * d);
-                box.setPadding(pad, pad, pad, pad);
+                box.setPadding((int) (12 * d), (int) (6 * d), (int) (12 * d), (int) (6 * d));
                 android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
                 bg.setColor(0xFFFFFFFF);
                 bg.setCornerRadius(16 * d);
-                bg.setStroke((int) (1 * d), 0xFFE3DFEA);
+                bg.setStroke((int) (1 * d), 0xFFE3E3DC);
                 box.setBackground(bg);
-                android.widget.ProgressBar pb = new android.widget.ProgressBar(act);
-                pb.setIndeterminate(true);
-                pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xFF4C7DF0));
-                int sz = (int) (20 * d);
-                box.addView(pb, new LinearLayout.LayoutParams(sz, sz));
+                tv = new TextView(act);
+                tv.setTextColor(0xFF0000E8);
+                tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                tv.setTextSize(13);
+                tv.setIncludeFontPadding(false);
+                box.addView(tv);
                 FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(-2, -2);
                 flp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
-                flp.topMargin = (int) (72 * d);
+                flp.topMargin = (int) (8 * d);
                 root.addView(box, flp);
-            } catch (Throwable t) { HermesLog.w("ui", "spinner failed", t); }
-        });
+                sProgressText = tv;
+            }
+            tv.setText(p + "%");
+        } catch (Throwable t) { HermesLog.w("ui", "progress pill failed", t); }
     }
 
-    public static void hideSpinner() {
-        MAIN.post(() -> {
-            try {
-                Activity act = sTopActivity == null ? null : sTopActivity.get();
-                FrameLayout root = act == null ? null : act.findViewById(android.R.id.content);
-                if (root != null) {
-                    android.view.View v = root.findViewWithTag(SPINNER_TAG);
-                    if (v != null) root.removeView(v);
-                }
-            } catch (Throwable ignored) {}
-        });
-    }
+    /** Percent pill while cloud audio downloads (0% until the read loop reports). */
+    public static void showSpinner() { setDownloadProgress(0); }
+
+    public static void hideSpinner() { setDownloadProgress(-1); }
 
     public static void toggleSpeak(final String rawText, final ServerTtsFetcher fetcher) {
         final String clean = cleanForSpeech(rawText);
@@ -324,6 +352,7 @@ public final class HermesModHelper {
             if (audio != null && audio.length > 64) {
                 sFailedKey = null;
                 if (appCtx != null && hash != null) ttsCacheSave(appCtx, hash, audio, mimeOut[0]);
+                finishDownloadProgress();
                 playServerBytes(audio, mimeOut[0], myEpoch, clean, true);
             } else {
                 synchronized (AUDIO_LOCK) {

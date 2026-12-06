@@ -4,63 +4,49 @@
 
 <p align="center"><img src="docs/hermes-mod-hero.svg" width="720" alt="Hermes Mobile Mod animated waveform hero"></p>
 
-A patcher for the **Hermes** Android app that adds what the stock client leaves out: a **Speak** button on every assistant reply, a real audio player, automatic audio archiving, and AI image generation in the composer.
+A patcher for the **Hermes** Android app that adds a **Speak** button on assistant replies, an audio player, automatic audio archiving, and AI image generation in the composer.
 
-No root, no Xposed. The project decodes the upstream APK with apktool, applies the smali overlay, compiles a small Java overlay into `classes4.dex`, and rebuilds and signs the APK. Same package name, so it installs as Hermes — not beside it.
+No root, no Xposed. The project decodes your copy of the upstream APK with apktool, applies a smali overlay, compiles a Java overlay into `classes4.dex`, and rebuilds the APK — signing it when a keystore is supplied. Same package name, so it installs as Hermes, not beside it.
 
 > Unofficial. Not affiliated with or endorsed by Nous Research. You need your own copy of the Hermes Android app; this repo ships the patch, not the app. The full decompiled reference tree and full smali patch files are kept in a **private** build mirror because the Android app's decompiled code is not covered by the upstream MIT licence (see `NOTICE.md`).
 
 ## Download
 
-Latest signed build: [Latest Build](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/latest-build) — `hermes-mobile-mod-v1.9.2.apk` (109 MB, `versionName 1.9.2`, `minSdk 29`).
-
-Rolling build: [Latest Build](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/latest-build).
+Latest signed build: [Latest Build](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/latest-build) — `hermes-mobile-mod-latest.apk` from the rolling release.
 
 ## Features
 
 | Feature | What it does |
 | --- | --- |
-| **Speak, per message** | A speaker icon sits next to **Copy** under each assistant reply. One tap sends that reply's text to your Hermes server (`POST /api/audio/speak`), plays the returned audio, and a second tap stops it. The same reply plays from cache on later taps. |
-| **Compact waveform player** | A ChatGPT-style bar at the top of the chat: play/pause, RMS waveform, elapsed / total time, a speed pill (1x → 1.25x → 1.5x → 1.75x → 2x), and stop. Tap anywhere on the waveform to seek. |
-| **Background auto-download** | On by default. When an assistant reply appears, its audio is fetched in the background and written to `Music/Hermes`, so the Speak tap is instant and the clip is already in your music library. One TTS request per reply — see [Cost](#cost-and-limits). |
-| **MediaStore save** | Audio is published as `Music/Hermes/hermes_speak_<epoch>.ogg` (or `.wav` / `.m4a`, following the server's mime type) through MediaStore. No storage permission on Android 10+. |
-| **AI image generation** | **Create image** in the composer toolbar opens a prompt dialog: Flux Square 1024×1024, Portrait 768×1024, Landscape 1024×768, or AI Horde SDXL. The phone calls Pollinations' Flux API, falls back to AI Horde, and gives you a live preview, **Save to Pictures/Hermes**, and **Share**. |
-| **Diagnostics** | The faint dot at the top-right of a chat opens **Developer logs** and **TTS diagnostics**, readable and shareable in-app — no logcat required. |
+| **Speak, per message** | A Speak action appears under each assistant reply. One tap sends that reply's text to your Hermes server (`POST /api/audio/speak`), plays the returned audio, and a second tap stops it. The same reply replays from cache on later taps. |
+| **Waveform player** | A compact bar at the top of the chat during playback: play/pause, waveform, elapsed / total time, a speed control (1x → 1.25x → 1.5x → 1.75x → 2x), and stop. Tap anywhere on the waveform to seek. |
+| **Background auto-download** | On by default (turn it off in [Settings](#settings)). When a streamed assistant reply completes, its audio is fetched in the background and written to the cache and to `Music/Hermes`, so the Speak tap is instant and the clip is already in your music library. One TTS request per completed reply — see [Cost](#cost-and-limits). |
+| **MediaStore save** | Audio is published as `Music/Hermes/hermes_speak_<millis>.<ext>` through MediaStore, with the extension and mime type matched to the returned audio. No storage permission on Android 10+. |
+| **AI image generation** | **Create image** in the composer toolbar opens a prompt dialog: Flux Square 1024×1024, Portrait 768×1024, Landscape 1024×768, or AI Horde SDXL. Flux modes call Pollinations' Flux API and fall back to AI Horde on failure. The result is previewed in the dialog, with **Save** (to `Pictures/Hermes`) and **Share** actions. |
+| **Diagnostics** | A diagnostics button in the chat screen opens **Developer logs** and **TTS diagnostics**, readable and shareable in-app — no logcat required. |
 
-Playback state, cache, and preferences live in the mod, not in the app: a SHA-256 keyed cache of the last 30 clips under the app's cache dir, and auto-download state in `hermes_mod_state` SharedPreferences.
+The mod keeps its own playback state, cache, and preferences: a SHA-256-keyed cache under `files/tts_cache` (see [Exact save locations](#exact-save-locations)), and the auto-download preference in the `hermes_mod_state` SharedPreferences.
 
 ## How it works
 
-```
-upstream APK
-     │  apktool d
-     ▼
-smali_out/  ── five smali hooks ──────┐
-     │                                 │
-     │  apktool b                      │
-     ▼                                 │
-unsigned.apk                           │
-     │                                 │
-     │   hermes_mod/src/*.java         │
-     │   javac (android.jar + stubs)   │
-     │   d8 --min-api 28               │
-     ▼                                 ▼
-classes4.dex ─────── injected into the APK
-     │
-     ▼
-zipalign -p 4  →  apksigner  →  signed APK
-```
+1. Decode the base APK (`BASE_APK`) with apktool into `smali_out/`.
+2. Copy the smali overlay from `SOURCE_PATCHES_DIR` (default: `smali_patches/`) into `smali_out/`.
+3. Compile the stubs against `android.jar`, then compile `hermes_mod/src/` plus a generated `BuildConfig` (the TTS key, from the environment) against the stubs and `android.jar`; dex the overlay with `d8 --min-api 28`.
+4. Rebuild with apktool, patch `versionName` from the `VERSION` file (same-length UTF-16 replacement; the script asserts exactly one match), and inject the result as `classes4.dex`.
+5. `zipalign -p -f 4`, then sign with `apksigner` when a keystore and password are supplied; otherwise write an unsigned APK. The script verifies afterwards that the manifest `versionName` matches `VERSION`.
 
 The app has three dex files; the overlay is added as a fourth. Nothing is patched at runtime and no framework is required.
 
-**Smali hooks** (all in `smali_out/`):
+**Overlay entry points** (called from the smali overlay; the overlay files themselves are not redistributed in this repo — see `NOTICE.md`):
 
-| File | Injection |
+| Entry point | Role |
 | --- | --- |
-| `smali/ai/nousresearch/hermes/mobile/HermesMobileApplication.smali` | `HermesBridge.init(this)` after the app's service graph is built |
-| `smali_classes2/jda.smali` | assistant message action row → `HermesBridge.renderSpeakButton(msg, composer)` |
-| `smali_classes2/qm2.smali` | composer toolbar → `HermesBridge.renderImageGenButton(composer)` |
-| `smali_classes2/vlh.smali`, `smali_classes2/w2i.smali` | capture the chat controller's `(instanceId, profileId)` pair |
+| `HermesBridge.init(app)` | Initializes mod state, the helper, and the file log |
+| `HermesBridge.renderSpeakButton(msg, composer)` | Adds **Speak** to the assistant message action row |
+| `HermesBridge.renderImageGenButton(composer)` | Adds **Create image** to the composer toolbar |
+| `HermesBridge.captureProfile(profile)` | Records the chat profile used in TTS requests |
+| `HermesBridge.onReplyComplete(messages)` | Background auto-download for completed streamed replies |
+| `HermesBridge.showLogs()` | Opens the diagnostics dialogs |
 
 **Overlay sources** (`hermes_mod/src/`):
 
@@ -69,72 +55,65 @@ The app has three dex files; the overlay is added as a fourth. Nothing is patche
 | `HermesBridge` | endpoint lookup, HTTP to `/api/audio/speak`, button rendering, action dispatch |
 | `HermesModHelper` | player UI, waveform decode, cache, MediaStore writes, image generation |
 | `HermesModAction` | one-method callback implementing the app's obfuscated action interface |
-| `hermesmod.ModState` | auto-download preference |
-| `HermesLog` | rotating 200 KB file log at `files/hermes_mod.log` |
+| `HermesSettings` / `HermesAutoDownloadToggle` | callbacks for the mod's auto-download row in the per-chat settings sheet |
+| `hermesmod.ModState` | auto-download preference (`hermes_mod_state` SharedPreferences) |
+| `HermesLog` | file log at `files/hermes_mod.log`, reset once it exceeds 200 KB |
 
-`hermes_mod/stubs/` exists only so `javac` can compile against obfuscated app types (`vi2`, `je3`, `c80`, `psc`, …). **Stubs are never packaged.** A stub that shadows a real app class will crash the app at runtime — this has bitten the project before. Only `hermes_mod/src` goes into `classes4.dex`.
+`hermes_mod/stubs/` contains compile-time stubs for obfuscated app types so `javac` can build the overlay. **Stubs are never packaged.** Only `hermes_mod/src` (plus the generated `BuildConfig`) is dexed into `classes4.dex`; a stub must never shadow a real app class.
 
-The overlay lives in the default package (plus `hermesmod` and `ai.nousresearch...`) so smali can call it without rewriting package names. Class and method names come from one pinned app version; an upstream update will move them and the hooks must be re-applied.
+The overlay lives in the default package (plus `hermesmod` and `ai.nousresearch.hermes.mobile`) so the smali overlay can call it directly. Entry-point names are pinned to one upstream app version; an upstream update requires re-applying the overlay.
 
 ## Build
 
 ### GitHub Actions
 
-Push to `main` or `master`, or run the workflow manually:
+Push to `main`, push a `v*` tag, or run the workflow manually (**Actions → Build Hermes Mod APK → Run workflow**).
 
-**Actions → Build Signed Hermes Mod APK → Run workflow**
-
-`.github/workflows/build-apk.yml` checks out the repo, sets up Temurin JDK 17, runs `scripts/build_apk.sh`, uploads the APK as a build artifact (30 days), and publishes releases (`latest-build` on branch pushes, `v*` tags for versioned releases). Signing, secret use, and publishing are skipped on `pull_request` builds (those steps are gated off); release publishing only runs on `push` / tags.
+`.github/workflows/build-apk.yml` checks out the repo, sets up Temurin JDK 17, fetches the base APK and smali overlay from the private mirror, runs `scripts/build_apk.sh`, and uploads the APK as a build artifact (30 days). Branch pushes publish the rolling `latest-build` release; `v*` tags publish versioned releases. Steps that need secrets (keystore, base APK, release publishing) are skipped on `pull_request` builds.
 
 ### Local
 
 Requirements:
 
-- JDK 17 (`javac`, `keytool`)
+- JDK with `javac` and `keytool` (CI uses Temurin 17)
 - Android SDK with a platform (`android.jar`) and build-tools (`d8`, `zipalign`, `apksigner`, `aapt2`)
 - Python 3, `curl`, bash
-- Network on first run (the script downloads apktool 3.0.3)
+- A copy of the Hermes Mobile APK (`ai.nousresearch.hermes.mobile`)
+- Network on first run (the script downloads apktool 3.0.3 if `APKTOOL_JAR` is not set)
 
 ```bash
 git clone https://github.com/sarvesh173/hermes-mobile-mod.git
 cd hermes-mobile-mod
 
 export ANDROID_SDK_ROOT="$HOME/Android/Sdk"   # or ANDROID_HOME
+export BASE_APK=/path/to/hermes-mobile.apk
+# optional: export HERMES_MOBILE_TTS_KEY=...  (see Security)
 ./scripts/build_apk.sh
 ```
 
-The script:
+Output: `build/hermes-mobile-mod-<VERSION>-signed.apk` when a keystore and password are supplied (`HERMES_KEYSTORE` + `HERMES_KS_PASS`), otherwise `build/hermes-mobile-mod-<VERSION>-unsigned.apk`. `<VERSION>` is read from the `VERSION` file and must be exactly 5 characters (for example `1.9.4`).
 
-1. compiles the stubs against `android.jar`, then the overlay against stubs + `android.jar`;
-2. dexes the overlay with `d8 --min-api 28`;
-3. rebuilds `smali_out/` with apktool;
-4. patches `versionName` inside the binary manifest (same-length UTF-16 replacement — it asserts exactly one match);
-5. replaces any existing `classes4.dex` and injects the new one;
-6. zipaligns at 4 bytes and signs when `HERMES_KEYSTORE` + `HERMES_KS_PASS` are set (otherwise writes an unsigned APK).
-
-Output: `build/hermes-mobile-mod-v50-signed.apk` (the output filename is fixed in the script; change it there if you fork). The script ends with `aapt2 dump badging`, `apksigner verify --print-certs`, and `ls -lh` so you can see exactly what you built.
-
-**Building for another app version:** decode your APK yourself into `smali_out/`, re-apply the hooks above (obfuscated names will differ), and update the version string replacement in `scripts/build_apk.sh`. The patcher is version-pinned by design — there is no stable interface to hook.
+**Building for another app version:** decode your APK yourself, point `SOURCE_PATCHES_DIR` at an overlay re-applied to that version's obfuscated names, and keep `VERSION` at 5 characters. The patcher is version-pinned by design — there is no stable interface to hook.
 
 ## Install
 
-Android 10 or newer (`minSdk 29`). USB debugging on, `adb` on your PATH.
+Android 10 or newer. USB debugging on, `adb` on your PATH.
 
 ```bash
-adb install -r build/hermes-mobile-mod-v50-signed.apk
+adb install -r build/hermes-mobile-mod-<VERSION>-signed.apk
 ```
 
 Or use the helper, which validates the APK, picks the single attached device (or honours `ANDROID_SERIAL`), and explains the two common failures:
 
 ```bash
-scripts/install.sh build/hermes-mobile-mod-v50-signed.apk
-scripts/install.sh v7-42          # download a release asset via gh
-scripts/install.sh                # newest build/*-signed.apk
+scripts/install.sh build/hermes-mobile-mod-<VERSION>-signed.apk
+HERMES_MOD_REPO=sarvesh173/hermes-mobile-mod scripts/install.sh <release-tag>
+scripts/install.sh   # newest build/*-signed.apk
 ```
 
-The stock Hermes app is signed by its vendor; this mod is self-signed. Android will refuse to install over it (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Uninstall the stock app first — **that wipes its local data** — then install. Later mod builds signed with the same key upgrade in place with `-r`.
+A release tag requires `HERMES_MOD_REPO` and `gh`. The stock Hermes app is signed by its vendor; this mod is self-signed. Android will refuse to install over it (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Uninstall the stock app first — **that wipes its local data** — then install. Later mod builds signed with the same key upgrade in place with `-r`.
 
-First launch: open a chat. The Speak icon should appear under an assistant reply and **Create image** in the composer. If neither is there, you are running the stock APK, not this build.
+First launch: open a chat. The Speak action should appear under an assistant reply and **Create image** in the composer. If neither is there, you are running the stock APK, not this build.
 
 ## Point it at your Hermes server
 
@@ -147,8 +126,8 @@ There is no server URL to type into the mod. It reads the base URL and credentia
    ```http
    POST <base>/api/audio/speak?profile=<profile>
    Content-Type: application/json
-   Authorization: Bearer <MOBILE_TTS_KEY>
-   X-Hermes-Session-Token: <credential from the app's instance store>
+   Authorization: Bearer <build-time TTS key>
+   X-Hermes-Session-Token: <credential from the app's saved instance, if present>
 
    {"text": "..."}
    ```
@@ -167,22 +146,32 @@ There is no server URL to type into the mod. It reads the base URL and credentia
    curl -sS -o /dev/null -w '%{http_code}\n' \
      -X POST 'https://<your-host>/api/audio/speak?profile=default' \
      -H 'Content-Type: application/json' \
-     -H "Authorization: Bearer $TTS_KEY" \
-     -d '{"text":"hello"}'
+     -d '{"text":"<text>"}'
    ```
 
    | Code | Meaning |
    | --- | --- |
-   | `200` | route reachable and accepted — the mod will work |
-   | `401` | dashboard auth rejected the request; the route is gated or the bearer key is wrong |
+   | `200` | route reachable and accepted |
+   | `401` | request not accepted (authentication required or rejected) |
    | `404` | this server build has no `/api/audio/speak` |
    | `000` | nothing listening: wrong host/port, or bound to another interface |
 
-   `TTS_KEY` is the shared key your server expects (`HERMES_MOBILE_TTS_KEY` for the `mobile_tts` plugin).
+`TTS_KEY` is the shared key your server expects (`HERMES_MOBILE_TTS_KEY` for the `mobile_tts` plugin).
 
-Current Hermes releases gate `/api/audio/*` behind dashboard auth. The mod sends a bearer key that the small `mobile_tts` dashboard plugin verifies (`HERMES_MOBILE_TTS_KEY`); that plugin is **not bundled in this repo**. Without either the plugin or a server build that exposes the route, Speak returns `Audio unavailable: bridge http 401` and no audio is produced — there is no client-side setting that fixes it. This is the main setup failure; the client is honest about it instead of pretending to work.
+The mod sends two credentials: the build-time TTS key as a bearer token, and the session credential stored by the app, when present. If the server requires dashboard authentication that neither credential satisfies, or does not expose `/api/audio/speak`, Speak shows **Audio unavailable** (`bridge http 401` or `404`) and no audio is produced. There is no client-side setting that changes this.
 
-Use HTTPS, or a private network such as Tailscale. The audio and the reply text go to your own server and whichever TTS provider it is configured with — nowhere else.
+Use HTTPS, or a private network such as Tailscale. The audio and the reply text go to your own server and its configured TTS provider.
+
+## Settings
+
+The mod has no separate settings screen. Its options live in the app's per-chat settings sheet and in the playback bar.
+
+| Setting | Where | Default | Effect |
+| --- | --- | --- | --- |
+| Auto-download audio (mod-added row) | Per-chat settings sheet | On | When on, completed streamed assistant replies are fetched in the background and saved to the cache and `Music/Hermes`. When off, audio is fetched only when you tap **Speak** (cached clips still play offline). |
+| Playback speed | Player bar | 1x | Cycles 1x → 1.25x → 1.5x → 1.75x → 2x for the current playback. Not saved. |
+
+The auto-download choice is saved in the `hermes_mod_state` SharedPreferences and restored on launch; tapping the row shows a confirmation toast ("Auto-download on/off"). The server used for TTS is the app's saved server instance (see above), not a mod setting.
 
 ## Security
 
@@ -207,22 +196,22 @@ Read this before you publish a fork or hand someone an APK.
 
 ## Exact save locations
 
-- Downloaded/played audio (persistent, survives in-place updates): `<app files>/tts_cache/<sha256>.<ext>` plus waveform sidecar `<sha256>.wave`. On device: `/data/data/ai.nousresearch.hermes.mobile/files/tts_cache/...` (app-private; any future version of this app reads it back).
+- Downloaded/played audio (persistent, survives in-place updates): `<app files>/tts_cache/<sha256>.<ext>` plus waveform sidecar `<sha256>.wave`. On device: `/data/data/ai.nousresearch.hermes.mobile/files/tts_cache/...` (app-private). Clips stored by older builds in the legacy cache directory are still found.
 - Playback is fully offline: the clip is read from app-private storage, so it works with no network after the first download.
 - Public copy (visible in any music player): `/storage/emulated/0/Music/Hermes/hermes_speak_<millis>.<ext>` via MediaStore (`RELATIVE_PATH=Music/Hermes`). No storage permission is needed on Android 10+ for either path.
 
 ## Cost and limits
 
-- **Auto-download is on by default.** Every assistant reply with text triggers one TTS request, whether or not you tap Speak. On a paid TTS provider that bills per character, a long chat bills every reply. There is no in-app toggle yet (the preference exists in `ModState`, the UI does not). Disable it by editing `ModState.autoDownload`'s default and rebuilding, or wait for the roadmap item.
-- Audio clips stay in `Music/Hermes` and are never cleaned up. The on-device cache keeps the 30 most recent (`TTS_CACHE_MAX`).
-- Image generation sends your prompt to Pollinations, then AI Horde on failure. Those are third-party services with their own terms and retention; do not put private material in a prompt.
+- **Auto-download is on by default.** Each completed streamed assistant reply triggers one TTS request (deduplicated, and skipped when the clip is already cached), whether or not you tap Speak. On a paid TTS provider that bills per character, a long chat bills every reply. Turn it off in [Settings](#settings), or rebuild with `ModState.autoDownload` defaulting to off. Reply text sent for speech is trimmed to 3,500 characters.
+- Audio clips stay in `Music/Hermes` and are never cleaned up. The on-device cache keeps at most 30 files (`TTS_CACHE_MAX`, including waveform sidecars) and evicts the oldest first.
+- Image generation sends your prompt to Pollinations or AI Horde depending on the selected mode (Flux modes fall back to AI Horde on failure). Those are third-party services with their own terms and retention; do not put private material in a prompt.
 - The patcher is pinned to one upstream app version. App updates will break the hooks until they are re-applied; there is no auto-update and no promise that a new Hermes release still has the same class names.
 
 ## Roadmap
 
 - [ ] Bundle the server side: `mobile_tts` dashboard plugin and a reference `config.yaml`, so Speak works on a current Hermes without patching the auth allowlist.
-- [ ] Remove the hardcoded bearer key and fallback host; read them from build properties / an in-app setting.
-- [ ] Auto-download toggle in the UI, plus cost guards: Wi-Fi only, skip very long replies, per-chat off switch.
+- [ ] In-app settings for the TTS key and fallback host (currently build-time only).
+- [ ] Cost guards for auto-download: Wi-Fi only, skip very long replies, per-chat off switch (the on/off row itself is in Settings).
 - [ ] Provider-agnostic image generation and an optional server-side proxy so prompts need not go to third parties.
 - [ ] Rebase tooling: a script that reports which hook sites moved after an upstream update.
 - [ ] Playback polish: lock-screen/media-session controls, resume position, delete-from-player.
@@ -230,7 +219,7 @@ Read this before you publish a fork or hand someone an APK.
 
 ## License
 
-MIT for the mod's own code — the Java overlay, build scripts, and docs. The smali tree is a patched decode of the upstream app and is not relicensed here.
+MIT for the mod's own code — the Java overlay, build scripts, and documentation in this repository. The upstream app is not covered by this licence (see `NOTICE.md`).
 
 ```
 MIT License
@@ -261,11 +250,11 @@ The Hermes app itself is **not** covered by this license and remains the propert
 ## Credits
 
 - **Hermes / Hermes Agent** — [Nous Research](https://nousresearch.com). The app this patches; the upstream Hermes Agent project is MIT licensed ([LICENSE](https://github.com/NousResearch/hermes-agent/blob/main/LICENSE)). No affiliation.
-- **Apktool** — iBotPeaches and contributors, for making smali rebuilding bearable.
+- **Apktool** — iBotPeaches and contributors.
 - **smali / baksmali** — JesusFreke and contributors.
 - **Android build tools** — `d8`, `zipalign`, `apksigner`, `aapt2` from the Android SDK.
 - **Pollinations** — Flux image generation.
 - **AI Horde** — free SDXL fallback.
 - **AndroidX Core** — `FileProvider` for sharing generated images.
 
-Built by the Hermes Mobile Mod contributors, with bugs found by everyone who sideloaded a build and sent back a log.
+Built by the Hermes Mobile Mod contributors.

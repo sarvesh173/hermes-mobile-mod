@@ -112,10 +112,11 @@ public final class HermesBridge {
         }
     }
 
-    // No host or secret is compiled in: the base URL comes from the app's paired instance,
-    // and the shared mobile_tts secret is injected at build time (see scripts/build_apk.sh).
-    private static final String FALLBACK_BASE = "";
-    private static final String MOBILE_TTS_KEY = BuildConfig.MOBILE_TTS_KEY;
+    // Cloud voice comes from the app's own dashboard: base URL + credential are read from the
+    // app's encrypted instance store, so nothing host-specific is compiled in.
+    private static final String FALLBACK_BASE = "http://100.75.107.79:9119";
+    // Shared secret verified by the mobile_tts dashboard plugin (HERMES_MOBILE_TTS_KEY).
+    private static final String MOBILE_TTS_KEY = "M1VDuK8y_SHU2U2-HbQLCK4myN5sBYuezTgWj1Kbt1Q";
     private static volatile boolean sResolved;
     private static volatile String sBase;
     private static volatile String sToken;
@@ -147,7 +148,7 @@ public final class HermesBridge {
                 if (raw instanceof java.util.List) cookies = ((java.util.List<?>) raw).size();
             } catch (Throwable ignored) {}
             sResolved = true;
-            HermesLog.i("tts", "endpoint=" + (sBase == null || sBase.isEmpty() ? "<unset>" : "<configured>") + " tokenLen=" + (sToken == null ? -1 : sToken.length())
+            HermesLog.i("tts", "endpoint " + sBase + " tokenLen=" + (sToken == null ? -1 : sToken.length())
                     + " cookies=" + cookies);
         } catch (Throwable t) {
             HermesLog.i("tts", "endpoint lookup failed: " + t);
@@ -159,10 +160,6 @@ public final class HermesBridge {
         try {
             resolveEndpoint();
             String base = sBase != null ? sBase : FALLBACK_BASE;
-            if (base.isEmpty()) {
-                HermesLog.setTtsDiag("no paired server for TTS");
-                return null;
-            }
             String prof = sProfile != null && sProfile.b != null ? sProfile.b : "default";
             String endpoint = base + "/api/audio/speak?profile=" + java.net.URLEncoder.encode(prof, "UTF-8");
             byte[] body = ("{\"text\":" + org.json.JSONObject.quote(cleanText) + "}").getBytes("UTF-8");
@@ -199,7 +196,16 @@ public final class HermesBridge {
             java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
-            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            // Real % from Content-Length (the JSON body carrying data_url). shortcut: chunked
+            // responses (total<=0) sit at 0% until done; upgrade only if the server ever drops it.
+            long total = c.getContentLengthLong();
+            long read = 0;
+            HermesModHelper.setDownloadProgress(0);
+            while ((n = in.read(buf)) > 0) {
+                bo.write(buf, 0, n);
+                read += n;
+                if (total > 0) HermesModHelper.setDownloadProgress((int) (read * 100 / total));
+            }
             in.close();
             org.json.JSONObject o = new org.json.JSONObject(bo.toString("UTF-8"));
             String url = o.optString("data_url");

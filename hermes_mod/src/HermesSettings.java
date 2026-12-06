@@ -8,7 +8,6 @@ public final class HermesSettings {
 
     public static void setAutoDownload(boolean on) {
         hermesmod.ModState.setAutoDownload(on);
-        toast(on ? "Auto-download on" : "Auto-download off");
     }
 
     /** Compose has no state handle for a mod-owned flag, so confirm the tap directly. */
