@@ -101,6 +101,8 @@ public final class HermesModHelper {
     private static volatile View sBarView = null;
     private static volatile TextView sBarText = null;
     private static volatile View sBarPlay = null;
+    private static android.graphics.drawable.Drawable sIconPlay = null;
+    private static android.graphics.drawable.Drawable sIconPause = null;
     private static volatile TextView sBarSpeed = null;
     private static volatile View sBarWaveform = null;
     private static volatile Handler sBarTimer = null;
@@ -284,15 +286,15 @@ public final class HermesModHelper {
             final String hash = ttsHash(clean);
             if (appCtx != null && hash != null) {
                 final File cached = ttsCacheFind(appCtx, hash);
-                final byte[] hit = hasPlayableAudio(cached) ? readCached(cached) : null;
-                if (hit != null && hit.length > 64) {
-                    HermesLog.i("tts", "cache hit bytes=" + hit.length);
+                if (hasPlayableAudio(cached)) {
+                    // Fast path: play the file on disk directly. No read, no rewrite, no network.
+                    HermesLog.i("tts", "cache hit file=" + cached.getName() + " bytes=" + cached.length());
                     synchronized (AUDIO_LOCK) {
                         if (myEpoch != sPlayEpoch) return;
                     }
                     hideSpinner();
                     sFailedKey = null;
-                    playServerBytes(hit, mimeForExt(cached.getName()), myEpoch, clean, false);
+                    playServerBytes(null, mimeForExt(cached.getName()), myEpoch, clean, false);
                     return;
                 }
             }
@@ -500,6 +502,10 @@ public final class HermesModHelper {
                 waveformView.setTag("waveform_view");
                 sBarWaveform = waveformView;
                 bar.addView(waveformView, new LinearLayout.LayoutParams(0, (int) (36 * d), 1f));
+                // A cached clip already has its waveform in memory (sidecar); attach it now or it never draws.
+                if (sWaveformData != null && sWaveformData.length > 0) {
+                    waveformView.setWaveformData(sWaveformData);
+                }
 
                 // Timestamp
                 TextView tv = new TextView(act);
@@ -547,6 +553,9 @@ public final class HermesModHelper {
                 root.addView(bar, lp);
                 sBarView = bar;
 
+                final int[] lastSec = {-1};
+                final int[] lastDur = {-1};
+                final boolean[] lastPlaying = {false};
                 final Handler timer = new Handler(Looper.getMainLooper());
                 sBarTimer = timer;
                 timer.post(new Runnable() {
@@ -563,9 +572,17 @@ public final class HermesModHelper {
                             }
                         }
                         if (dur > 0) sAudioDurationMs = dur;
-                        if (sBarText != null) sBarText.setText(fmtTime(pos) + " / " + fmtTime(dur));
-                        if (sBarPlay instanceof android.widget.ImageView) {
-                            ((android.widget.ImageView) sBarPlay).setImageDrawable(playPauseDrawable(playing));
+                        // TextView relayout every frame is expensive: update only when the second ticks.
+                        int posSec = pos / 1000;
+                        if (posSec != lastSec[0] || dur != lastDur[0] || sBarText == null) {
+                            lastSec[0] = posSec; lastDur[0] = dur;
+                            if (sBarText != null) sBarText.setText(fmtTime(pos) + " / " + fmtTime(dur));
+                        }
+                        if (playing != lastPlaying[0]) {
+                            lastPlaying[0] = playing;
+                            if (sBarPlay instanceof android.widget.ImageView) {
+                                ((android.widget.ImageView) sBarPlay).setImageDrawable(playPauseDrawable(playing));
+                            }
                         }
                         if (dur > 0 && sWaveformData != null && sBarWaveform instanceof WaveformView) {
                             float idx = (float) pos * sWaveformData.length / (float) dur;
@@ -629,6 +646,9 @@ public final class HermesModHelper {
     }
 
     private static android.graphics.drawable.Drawable playPauseDrawable(boolean playing) {
+        // Cached: the timer runs at ~60fps, allocating a Path+ShapeDrawable each frame caused GC jank.
+        if (playing && sIconPause != null) return sIconPause;
+        if (!playing && sIconPlay != null) return sIconPlay;
         Path p = new Path();
         if (playing) {
             // Custom pause: two tall capsules, wide gap, soft ends.
@@ -650,6 +670,7 @@ public final class HermesModHelper {
         sd.getPaint().setStyle(Paint.Style.FILL);
         sd.setIntrinsicWidth(46);
         sd.setIntrinsicHeight(46);
+        if (playing) sIconPause = sd; else sIconPlay = sd;
         return sd;
     }
 
@@ -957,7 +978,6 @@ public final class HermesModHelper {
         String ext = extForMime(mime);
         MediaPlayer mp = null;
         try {
-            if (data == null || data.length < 4) { toast("Audio unavailable"); return; }
             // Resolve persistent cache file first: repeat plays skip payload rewrite + decode entirely.
             File out = null;
             String hash = ttsHash(cleanText);
@@ -965,6 +985,7 @@ public final class HermesModHelper {
                 File cand = ttsCacheFind(ctx, hash);
                 if (hasPlayableAudio(cand)) out = cand;
             }
+            if (out == null && (data == null || data.length < 4)) { toast("Audio unavailable"); return; }
             if (out == null) {
                 String realExt = audioExtFromMagic(data);
                 if (realExt != null) ext = realExt;
@@ -975,7 +996,17 @@ public final class HermesModHelper {
             }
             if (!out.isFile() || out.length() < 4) { toast("Audio unavailable"); return; }
             // Only a fresh download is worth publishing; replays would duplicate Music/Hermes entries.
-            if (justDownloaded) {
+            if (justDownloaded && data != null) {
+                // Persist under the text hash so the next launch (and replay) is a cache hit, waveform included.
+                if (hash != null && !hasPlayableAudio(ttsCacheFind(ctx, hash))) {
+                    ttsCacheSave(ctx, hash, data, mime);
+                    File saved = ttsCacheFind(ctx, hash);
+                    if (saved != null) {
+                        out = saved;
+                        String w = audioExtFromMagic(data);
+                        if (w != null) ext = w;
+                    }
+                }
                 String dest = publishToMusic(ctx, data, mime, ext);
                 HermesLog.i("tts", "saved files=" + out.getAbsolutePath() + " music=" + dest);
             }
@@ -1026,6 +1057,7 @@ public final class HermesModHelper {
                 // status=0x1 (MEDIA_ERROR_UNKNOWN) on prepare: retry once from a fresh temp file.
                 boolean retried = false;
                 try {
+                    if (data == null) throw new java.io.IOException("no payload to retry");
                     File retry = new File(ctx.getFilesDir(), "hermes_speak_retry_" + myEpoch + ext);
                     try (FileOutputStream fos = new FileOutputStream(retry)) { fos.write(data); }
                     mp.reset();

@@ -12,7 +12,7 @@ No root, no Xposed. The project decodes the upstream APK with apktool, applies t
 
 ## Download
 
-Latest signed build: [v1.8.5](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/v1.8.5) — `hermes-mobile-mod-v1.8.5.apk` (109 MB, `versionName 1.8.5`, `minSdk 29`).
+Latest signed build: [v1.8.6](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/v1.8.6) — `hermes-mobile-mod-v1.8.6.apk` (109 MB, `versionName 1.8.6`, `minSdk 29`).
 
 Rolling build: [Latest Build](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/latest-build).
 
