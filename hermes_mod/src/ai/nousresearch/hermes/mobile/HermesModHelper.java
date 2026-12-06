@@ -483,18 +483,24 @@ public final class HermesModHelper {
                 int pad = (int) (10 * d);
                 bar.setPadding(pad, (int) (6 * d), pad, (int) (6 * d));
 
-                // Play / Pause (vector icon, no unicode glyph)
+                // Play / Pause (Apple-style: transparent, no extra pill background)
                 android.widget.ImageView play = new android.widget.ImageView(act);
-                play.setScaleType(android.widget.ImageView.ScaleType.CENTER);
-                play.setPadding((int)(7*d), (int)(7*d), (int)(7*d), (int)(7*d));
+                play.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+                play.setPadding((int)(9*d), (int)(9*d), (int)(9*d), (int)(9*d));
                 play.setContentDescription("Play or pause");
-                GradientDrawable playBg = new GradientDrawable();
-                playBg.setShape(GradientDrawable.OVAL);
-                playBg.setColor(0xFFF2F2F7);
-                play.setBackground(playBg);
+                play.setBackground(new android.graphics.drawable.ColorDrawable(0x00000000));
+                play.setOnTouchListener((v, ev) -> {
+                    if (ev.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                        v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(80).start();
+                    } else if (ev.getAction() == android.view.MotionEvent.ACTION_UP
+                            || ev.getAction() == android.view.MotionEvent.ACTION_CANCEL) {
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+                    }
+                    return false;
+                });
                 play.setOnClickListener(v -> togglePlayPause());
                 sBarPlay = play;
-                bar.addView(play, new LinearLayout.LayoutParams((int)(32*d), (int)(32*d)));
+                bar.addView(play, new LinearLayout.LayoutParams((int)(44*d), (int)(44*d)));
 
                 // Waveform (remaining width, weight 1)
                 WaveformView waveformView = new WaveformView(act);
@@ -618,16 +624,16 @@ public final class HermesModHelper {
     private static android.graphics.drawable.Drawable playPauseDrawable(boolean playing) {
         Path p = new Path();
         if (playing) {
-            p.moveTo(0.35f, 0.25f); p.lineTo(0.49f, 0.25f); p.lineTo(0.49f, 0.75f); p.lineTo(0.35f, 0.75f); p.close();
-            p.moveTo(0.51f, 0.25f); p.lineTo(0.65f, 0.25f); p.lineTo(0.65f, 0.75f); p.lineTo(0.51f, 0.75f); p.close();
+            p.addRoundRect(0.30f, 0.24f, 0.44f, 0.76f, 0.07f, 0.07f, Path.Direction.CW);
+            p.addRoundRect(0.56f, 0.24f, 0.70f, 0.76f, 0.07f, 0.07f, Path.Direction.CW);
         } else {
-            p.moveTo(0.38f, 0.28f); p.lineTo(0.72f, 0.50f); p.lineTo(0.38f, 0.72f); p.close();
+            p.moveTo(0.36f, 0.26f); p.lineTo(0.74f, 0.50f); p.lineTo(0.36f, 0.74f); p.close();
         }
         ShapeDrawable sd = new ShapeDrawable(new PathShape(p, 1f, 1f));
         sd.getPaint().setColor(0xFF1C1B1F);
         sd.getPaint().setStyle(Paint.Style.FILL);
-        sd.setIntrinsicWidth(18);
-        sd.setIntrinsicHeight(18);
+        sd.setIntrinsicWidth(26);
+        sd.setIntrinsicHeight(26);
         return sd;
     }
 
