@@ -486,18 +486,10 @@ public final class HermesModHelper {
                 // Play / Pause (Apple-style: transparent, no extra pill background)
                 android.widget.ImageView play = new android.widget.ImageView(act);
                 play.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
-                play.setPadding((int)(5*d), (int)(5*d), (int)(6*d), (int)(5*d));
+                play.setPadding((int)(4*d), (int)(4*d), (int)(5*d), (int)(4*d));
                 play.setContentDescription("Play or pause");
                 play.setBackground(new android.graphics.drawable.ColorDrawable(0x00000000));
-                play.setOnTouchListener((v, ev) -> {
-                    if (ev.getAction() == android.view.MotionEvent.ACTION_DOWN) {
-                        v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(80).start();
-                    } else if (ev.getAction() == android.view.MotionEvent.ACTION_UP
-                            || ev.getAction() == android.view.MotionEvent.ACTION_CANCEL) {
-                        v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
-                    }
-                    return false;
-                });
+                attachApplePress(play);
                 play.setOnClickListener(v -> togglePlayPause());
                 sBarPlay = play;
                 bar.addView(play, new LinearLayout.LayoutParams((int)(48*d), (int)(48*d)));
@@ -529,6 +521,7 @@ public final class HermesModHelper {
                 speedBg.setColor(0x14767680);
                 speed.setBackground(speedBg);
                 speed.setContentDescription("Playback speed");
+                attachApplePress(speed);
                 speed.setOnClickListener(v -> cycleSpeed());
                 sBarSpeed = speed;
                 bar.addView(speed);
@@ -536,7 +529,8 @@ public final class HermesModHelper {
                 // Stop / Cancel (custom X glyph, sized like the speed pill, 44dp hitbox)
                 android.widget.ImageView stop = new android.widget.ImageView(act);
                 stop.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
-                stop.setPadding((int)(10*d), (int)(10*d), (int)(10*d), (int)(10*d));
+                stop.setPadding((int)(8*d), (int)(8*d), (int)(8*d), (int)(8*d));
+                attachApplePress(stop);
                 stop.setImageDrawable(closeDrawable());
                 stop.setContentDescription("Stop");
                 stop.setOnClickListener(v -> stopAudio());
@@ -612,6 +606,21 @@ public final class HermesModHelper {
         if (sBarSpeed != null) sBarSpeed.setText(fmtSpeed(sPlaybackSpeed));
     }
 
+
+    // Apple-style press feedback: immediate scale on touch-down (0.97), spring back on release.
+    private static void attachApplePress(android.view.View v) {
+        v.setOnTouchListener((view, ev) -> {
+            if (ev.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                view.animate().cancel();
+                view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(80).start();
+            } else if (ev.getAction() == android.view.MotionEvent.ACTION_UP
+                    || ev.getAction() == android.view.MotionEvent.ACTION_CANCEL) {
+                view.animate().scaleX(1f).scaleY(1f).setDuration(160).start();
+            }
+            return false;
+        });
+    }
+
     private static String fmtSpeed(float s) {
         if (s == 1.0f) return "1x";
         if (s == Math.floor(s)) return Integer.toString((int) s) + "x";
@@ -622,39 +631,39 @@ public final class HermesModHelper {
         Path p = new Path();
         if (playing) {
             // Custom pause: two tall capsules, wide gap, soft ends.
-            p.addRoundRect(0.28f, 0.20f, 0.43f, 0.80f, 0.075f, 0.075f, Path.Direction.CW);
-            p.addRoundRect(0.57f, 0.20f, 0.72f, 0.80f, 0.075f, 0.075f, Path.Direction.CW);
+            p.addRoundRect(0.26f, 0.18f, 0.42f, 0.82f, 0.08f, 0.08f, Path.Direction.CW);
+            p.addRoundRect(0.58f, 0.18f, 0.74f, 0.82f, 0.08f, 0.08f, Path.Direction.CW);
         } else {
-            // Custom play: bold rounded triangle, tip softened with quadratic curve, optically centered right.
-            p.moveTo(0.34f, 0.22f);
-            p.lineTo(0.78f, 0.50f);
-            p.quadTo(0.80f, 0.50f, 0.74f, 0.54f);
-            p.lineTo(0.34f, 0.78f);
-            p.quadTo(0.30f, 0.78f, 0.30f, 0.72f);
-            p.lineTo(0.30f, 0.28f);
-            p.quadTo(0.30f, 0.22f, 0.34f, 0.22f);
+            // Custom play (larger/fuller): bold rounded triangle filling more of the box.
+            p.moveTo(0.30f, 0.18f);
+            p.lineTo(0.80f, 0.50f);
+            p.quadTo(0.83f, 0.50f, 0.76f, 0.55f);
+            p.lineTo(0.30f, 0.82f);
+            p.quadTo(0.24f, 0.82f, 0.24f, 0.75f);
+            p.lineTo(0.24f, 0.25f);
+            p.quadTo(0.24f, 0.18f, 0.30f, 0.18f);
             p.close();
         }
         ShapeDrawable sd = new ShapeDrawable(new PathShape(p, 1f, 1f));
         sd.getPaint().setColor(0xFF1C1B1F);
         sd.getPaint().setStyle(Paint.Style.FILL);
-        sd.setIntrinsicWidth(40);
-        sd.setIntrinsicHeight(40);
+        sd.setIntrinsicWidth(46);
+        sd.setIntrinsicHeight(46);
         return sd;
     }
 
     private static android.graphics.drawable.Drawable closeDrawable() {
         Path p = new Path();
         // Bold X matching the speed pill weight: two diagonal strokes with round caps via thick lines.
-        p.moveTo(0.28f, 0.28f); p.lineTo(0.72f, 0.72f);
-        p.moveTo(0.72f, 0.28f); p.lineTo(0.28f, 0.72f);
+        p.moveTo(0.24f, 0.24f); p.lineTo(0.76f, 0.76f);
+        p.moveTo(0.76f, 0.24f); p.lineTo(0.24f, 0.76f);
         ShapeDrawable sd = new ShapeDrawable(new PathShape(p, 1f, 1f));
         sd.getPaint().setColor(0xFF777872);
         sd.getPaint().setStyle(Paint.Style.STROKE);
-        sd.getPaint().setStrokeWidth(0.09f);
+        sd.getPaint().setStrokeWidth(0.11f);
         sd.getPaint().setStrokeCap(Paint.Cap.ROUND);
-        sd.setIntrinsicWidth(20);
-        sd.setIntrinsicHeight(20);
+        sd.setIntrinsicWidth(28);
+        sd.setIntrinsicHeight(28);
         return sd;
     }
 
@@ -857,14 +866,20 @@ public final class HermesModHelper {
         String ext = extForMime(mime);
         MediaPlayer mp = null;
         try {
-            File out = new File(ctx.getCacheDir(), "hermes_speak_" + myEpoch + ext);
-            try (FileOutputStream fos = new FileOutputStream(out)) {
-                fos.write(data);
+            // Resolve persistent cache file first: repeat plays skip payload rewrite + decode entirely.
+            File out = null;
+            String hash = ttsHash(cleanText);
+            if (hash != null) out = ttsCacheFind(ctx, hash);
+            if (out == null) {
+                out = new File(ctx.getFilesDir(), "hermes_speak_" + myEpoch + ext);
+                try (FileOutputStream fos = new FileOutputStream(out)) {
+                    fos.write(data);
+                }
             }
             // Only a fresh download is worth publishing; replays would duplicate Music/Hermes entries.
             if (justDownloaded) publishToMusic(ctx, data, mime, ext);
 
-            // Waveform: instant from sidecar if present; decode in background only when missing.
+            // Waveform: instant from sidecar next to the cached clip; decode only when missing.
             float[] cachedWave = loadWaveSidecar(out);
             if (cachedWave != null && cachedWave.length > 0) {
                 sWaveformData = cachedWave;
@@ -978,6 +993,7 @@ public final class HermesModHelper {
                 int rmsIndex = 0;
                 java.util.ArrayList<Float> rmsValues = new java.util.ArrayList<>();
 
+                long lastPostedMs = 0;
                 while (!outputDone) {
                     if (!inputDone) {
                         int inputIndex = decoder.dequeueInputBuffer(10000);
@@ -1016,6 +1032,29 @@ public final class HermesModHelper {
                                     rmsValues.add(rms);
                                     rmsIndex = 0;
                                 }
+                            }
+                        }
+                        // Incremental: publish partial waveform so bars appear while decoding continues.
+                        {
+                            long nowMs = System.currentTimeMillis();
+                            if ((nowMs - lastPostedMs >= 120) && rmsValues.size() >= 4) {
+                                lastPostedMs = nowMs;
+                                final int pBars = Math.min(WAVEFORM_BARS, rmsValues.size());
+                                final float[] partial = new float[pBars];
+                                for (int i = 0; i < pBars; i++) {
+                                    int from = (int) ((long) i * rmsValues.size() / pBars);
+                                    int to = (int) ((long) (i + 1) * rmsValues.size() / pBars);
+                                    if (to <= from) to = from + 1;
+                                    float peak = 0f;
+                                    for (int j = from; j < to; j++) if (j < rmsValues.size()) peak = Math.max(peak, rmsValues.get(j));
+                                    partial[i] = peak;
+                                }
+                                MAIN.post(() -> {
+                                    sWaveformData = partial;
+                                    prepareWordHighlighting(cleanText);
+                                    Activity topNow = sTopActivity.get();
+                                    if (topNow != null && sBarView != null) updatePlaybackBarUI(topNow);
+                                });
                             }
                         }
                         decoder.releaseOutputBuffer(outputIndex, false);
