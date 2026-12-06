@@ -12,7 +12,7 @@ No root, no Xposed. The project decodes the upstream APK with apktool, applies t
 
 ## Download
 
-Latest signed build: [v1.8.4](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/v1.8.4) — `hermes-mobile-mod-v1.8.4.apk` (109 MB, `versionName 1.8.4`, `minSdk 29`).
+Latest signed build: [v1.8.5](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/v1.8.5) — `hermes-mobile-mod-v1.8.5.apk` (109 MB, `versionName 1.8.5`, `minSdk 29`).
 
 Rolling build: [Latest Build](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/latest-build).
 
@@ -208,6 +208,7 @@ Read this before you publish a fork or hand someone an APK.
 ## Exact save locations
 
 - Downloaded/played audio (persistent, survives in-place updates): `<app files>/tts_cache/<sha256>.<ext>` plus waveform sidecar `<sha256>.wave`. On device: `/data/data/ai.nousresearch.hermes.mobile/files/tts_cache/...` (app-private; any future version of this app reads it back).
+- Playback is fully offline: the clip is read from app-private storage, so it works with no network after the first download.
 - Public copy (visible in any music player): `/storage/emulated/0/Music/Hermes/hermes_speak_<millis>.<ext>` via MediaStore (`RELATIVE_PATH=Music/Hermes`). No storage permission is needed on Android 10+ for either path.
 
 ## Cost and limits

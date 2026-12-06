@@ -121,6 +121,7 @@ public final class HermesModHelper {
         sApp = app;
         sInitialized = true;
         HermesLog.init(app);
+        migrateLegacyCache(app);
         final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((t2, e) -> {
             HermesLog.w("crash", "Uncaught in " + t2.getName(), e);
@@ -283,7 +284,7 @@ public final class HermesModHelper {
             final String hash = ttsHash(clean);
             if (appCtx != null && hash != null) {
                 final File cached = ttsCacheFind(appCtx, hash);
-                final byte[] hit = readCached(cached);
+                final byte[] hit = hasPlayableAudio(cached) ? readCached(cached) : null;
                 if (hit != null && hit.length > 64) {
                     HermesLog.i("tts", "cache hit bytes=" + hit.length);
                     synchronized (AUDIO_LOCK) {
@@ -690,11 +691,17 @@ public final class HermesModHelper {
     /** Publish audio into Music/Hermes via MediaStore (no storage permission needed on API 29+). */
     private static String publishToMusic(Context ctx, byte[] data, String mime, String ext) {
         try {
+            // Save under the container the bytes actually are, so the file plays offline in any player.
+            String realExt = audioExtFromMagic(data);
+            if (realExt != null) ext = realExt;
+            if (".ogg".equals(ext) || ".opus".equals(ext)) mime = "audio/ogg";
+            else if (".mp3".equals(ext)) mime = "audio/mpeg";
+            else if (".m4a".equals(ext) || ".aac".equals(ext)) mime = "audio/mp4";
+            else if (".wav".equals(ext)) mime = "audio/wav";
             android.content.ContentValues cv = new android.content.ContentValues();
             String name = "hermes_speak_" + System.currentTimeMillis() + ext;
             cv.put(android.provider.MediaStore.Audio.Media.DISPLAY_NAME, name);
-            cv.put(android.provider.MediaStore.Audio.Media.MIME_TYPE, mime != null ? mime
-                    : (".wav".equals(ext) ? "audio/wav" : ".m4a".equals(ext) ? "audio/mp4" : "audio/ogg"));
+            cv.put(android.provider.MediaStore.Audio.Media.MIME_TYPE, mime != null ? mime : "audio/ogg");
             cv.put(android.provider.MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Hermes");
             cv.put(android.provider.MediaStore.Audio.Media.IS_PENDING, 1);
             android.net.Uri uri = ctx.getContentResolver().insert(
@@ -793,9 +800,85 @@ public final class HermesModHelper {
         return findInDir(legacyTtsCacheDir(ctx), hash);
     }
 
+    private static final String[] AUDIO_EXTS = {".ogg", ".opus", ".mp3", ".m4a", ".aac", ".wav"};
+
     private static File findInDir(File dir, String hash) {
-        File[] fs = dir.listFiles((d, n) -> n.startsWith(hash + "."));
-        return (fs != null && fs.length > 0) ? fs[0] : null;
+        // Never return the .wave sidecar or an in-flight tmp_ file: they are not playable audio.
+        File[] fs = dir.listFiles((d, n) -> n.startsWith(hash + ".") && !n.endsWith(".wave"));
+        if (fs == null || fs.length == 0) return null;
+        File best = null;
+        for (File f : fs) {
+            if (f.getName().startsWith("tmp_")) continue;
+            if (best == null || f.lastModified() > best.lastModified()) best = f;
+        }
+        return best;
+    }
+
+    /** Detect the real container from magic bytes. Do not trust mime or a file suffix. */
+    private static String audioExtFromMagic(byte[] d) {
+        if (d == null || d.length < 4) return null;
+        if (d[0] == 'O' && d[1] == 'g' && d[2] == 'g' && d[3] == 'S') return ".ogg";
+        if (d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F') return ".wav";
+        if (d.length >= 8 && d[4] == 'f' && d[5] == 't' && d[6] == 'y' && d[7] == 'p') return ".m4a";
+        if (d[0] == 'I' && d[1] == 'D' && d[2] == '3') return ".mp3";
+        if ((d[0] & 0xFF) == 0xFF && (d[1] & 0xE0) == 0xE0) return ".mp3";
+        return null;
+    }
+
+    private static boolean looksLikeAudio(File f) {
+        if (f == null || !f.isFile() || f.length() < 128) return false;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] head = new byte[12];
+            int n = in.read(head);
+            if (n < 4) return false;
+            return audioExtFromMagic(head) != null;
+        } catch (Throwable t) { return false; }
+    }
+
+    private static boolean hasPlayableAudio(File f) {
+        if (!looksLikeAudio(f)) return false;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] head = new byte[12];
+            in.read(head);
+            String ext = audioExtFromMagic(head);
+            String name = f.getName().toLowerCase(Locale.US);
+            if (ext != null && !name.endsWith(ext)) {
+                // Suffix must agree with the container or prepare() fails with status=0x1.
+                String base = f.getName().substring(0, f.getName().lastIndexOf('.'));
+                return f.renameTo(new File(f.getParentFile(), base + ext));
+            }
+            return true;
+        } catch (Throwable t) { return false; }
+    }
+
+    /** One-time copy of cacheDir clips into persistent files/ so app updates keep old audio playable. */
+    private static void migrateLegacyCache(final Context ctx) {
+        EXEC.execute(() -> {
+            try {
+                File src = legacyTtsCacheDir(ctx);
+                File dst = ttsCacheDir(ctx);
+                File[] files = src.listFiles();
+                if (files == null || files.length == 0) return;
+                if (!dst.isDirectory() && !dst.mkdirs()) return;
+                int moved = 0;
+                for (File f : files) {
+                    String n = f.getName();
+                    if (n.startsWith("tmp_") || n.endsWith(".wave")) continue;
+                    if (!looksLikeAudio(f)) continue;
+                    File target = new File(dst, n);
+                    if (target.isFile()) continue;
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(f);
+                         java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+                        byte[] buf = new byte[8192];
+                        int r;
+                        while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+                    }
+                    target.setLastModified(f.lastModified());
+                    moved++;
+                }
+                if (moved > 0) HermesLog.i("tts", "migrated " + moved + " legacy clips to files/tts_cache");
+            } catch (Throwable ignored) {}
+        });
     }
 
     private static byte[] readCached(File f) {
@@ -852,7 +935,8 @@ public final class HermesModHelper {
             if (!ogg && !riff && !ftyp) return;
             File dir = ttsCacheDir(ctx);
             if (!dir.isDirectory() && !dir.mkdirs()) return;
-            File out = new File(dir, hash + extForMime(mime));
+            String realExt = audioExtFromMagic(data);
+            File out = new File(dir, hash + (realExt != null ? realExt : extForMime(mime)));
             // write-then-rename: a kill mid-write must not leave a truncated file that "hits" forever
             File tmp = new File(dir, "tmp_" + hash);
             try (FileOutputStream fos = new FileOutputStream(tmp)) { fos.write(data); }
@@ -877,8 +961,13 @@ public final class HermesModHelper {
             // Resolve persistent cache file first: repeat plays skip payload rewrite + decode entirely.
             File out = null;
             String hash = ttsHash(cleanText);
-            if (hash != null) out = ttsCacheFind(ctx, hash);
+            if (hash != null) {
+                File cand = ttsCacheFind(ctx, hash);
+                if (hasPlayableAudio(cand)) out = cand;
+            }
             if (out == null) {
+                String realExt = audioExtFromMagic(data);
+                if (realExt != null) ext = realExt;
                 out = new File(ctx.getFilesDir(), "hermes_speak_" + myEpoch + ext);
                 try (FileOutputStream fos = new FileOutputStream(out)) {
                     fos.write(data);
