@@ -631,11 +631,11 @@ public final class HermesModHelper {
             // Custom play: bold rounded triangle, tip softened with quadratic curve, optically centered right.
             p.moveTo(0.34f, 0.22f);
             p.lineTo(0.78f, 0.50f);
-            p.quadraticBezierTo(0.80f, 0.50f, 0.74f, 0.54f);
+            p.quadTo(0.80f, 0.50f, 0.74f, 0.54f);
             p.lineTo(0.34f, 0.78f);
-            p.quadraticBezierTo(0.30f, 0.78f, 0.30f, 0.72f);
+            p.quadTo(0.30f, 0.78f, 0.30f, 0.72f);
             p.lineTo(0.30f, 0.28f);
-            p.quadraticBezierTo(0.30f, 0.22f, 0.34f, 0.22f);
+            p.quadTo(0.30f, 0.22f, 0.34f, 0.22f);
             p.close();
         }
         ShapeDrawable sd = new ShapeDrawable(new PathShape(p, 1f, 1f));
