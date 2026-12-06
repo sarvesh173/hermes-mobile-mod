@@ -9,9 +9,11 @@ public final class ModState {
     private static final String KEY_AUTO = "auto_download";
     public static volatile boolean autoDownload = true;
     private static SharedPreferences sPrefs;
+    private static Application sApp;
 
     public static void init(Application app) {
         try {
+            sApp = app;
             sPrefs = app.getSharedPreferences(FILE, 0);
             autoDownload = sPrefs.getBoolean(KEY_AUTO, true);
         } catch (Throwable ignored) {}
@@ -21,6 +23,8 @@ public final class ModState {
         autoDownload = on;
         try { if (sPrefs != null) sPrefs.edit().putBoolean(KEY_AUTO, on).apply(); } catch (Throwable ignored) {}
     }
+
+    public static Application app() { return sApp; }
 
     private ModState() {}
 }
