@@ -486,7 +486,7 @@ public final class HermesModHelper {
                 // Play / Pause (Apple-style: transparent, no extra pill background)
                 android.widget.ImageView play = new android.widget.ImageView(act);
                 play.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
-                play.setPadding((int)(7*d), (int)(7*d), (int)(8*d), (int)(7*d));
+                play.setPadding((int)(5*d), (int)(5*d), (int)(6*d), (int)(5*d));
                 play.setContentDescription("Play or pause");
                 play.setBackground(new android.graphics.drawable.ColorDrawable(0x00000000));
                 play.setOnTouchListener((v, ev) -> {
@@ -533,17 +533,14 @@ public final class HermesModHelper {
                 sBarSpeed = speed;
                 bar.addView(speed);
 
-                // Stop / Cancel
-                TextView stop = new TextView(act);
-                stop.setText("\u2715");
-                stop.setTextSize(14);
-                stop.setTextColor(0xFF777872);
-                stop.setGravity(Gravity.CENTER);
-                stop.setWidth((int) (28 * d));
-                stop.setHeight((int) (28 * d));
+                // Stop / Cancel (custom X glyph, sized like the speed pill, 44dp hitbox)
+                android.widget.ImageView stop = new android.widget.ImageView(act);
+                stop.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+                stop.setPadding((int)(10*d), (int)(10*d), (int)(10*d), (int)(10*d));
+                stop.setImageDrawable(closeDrawable());
                 stop.setContentDescription("Stop");
                 stop.setOnClickListener(v -> stopAudio());
-                bar.addView(stop);
+                bar.addView(stop, new LinearLayout.LayoutParams((int)(44*d), (int)(44*d)));
 
                 FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
@@ -641,8 +638,23 @@ public final class HermesModHelper {
         ShapeDrawable sd = new ShapeDrawable(new PathShape(p, 1f, 1f));
         sd.getPaint().setColor(0xFF1C1B1F);
         sd.getPaint().setStyle(Paint.Style.FILL);
-        sd.setIntrinsicWidth(34);
-        sd.setIntrinsicHeight(34);
+        sd.setIntrinsicWidth(40);
+        sd.setIntrinsicHeight(40);
+        return sd;
+    }
+
+    private static android.graphics.drawable.Drawable closeDrawable() {
+        Path p = new Path();
+        // Bold X matching the speed pill weight: two diagonal strokes with round caps via thick lines.
+        p.moveTo(0.28f, 0.28f); p.lineTo(0.72f, 0.72f);
+        p.moveTo(0.72f, 0.28f); p.lineTo(0.28f, 0.72f);
+        ShapeDrawable sd = new ShapeDrawable(new PathShape(p, 1f, 1f));
+        sd.getPaint().setColor(0xFF777872);
+        sd.getPaint().setStyle(Paint.Style.STROKE);
+        sd.getPaint().setStrokeWidth(0.09f);
+        sd.getPaint().setStrokeCap(Paint.Cap.ROUND);
+        sd.setIntrinsicWidth(20);
+        sd.setIntrinsicHeight(20);
         return sd;
     }
 
@@ -749,12 +761,24 @@ public final class HermesModHelper {
         return hash != null && ttsCacheFind(app, hash) != null;
     }
 
+    // Persistent app-private storage: files/ survives in-place updates (cacheDir may be cleared).
+    // Legacy cacheDir clips are still found so pre-update downloads keep playing.
     private static File ttsCacheDir(Context ctx) {
+        return new File(ctx.getFilesDir(), "tts_cache");
+    }
+
+    private static File legacyTtsCacheDir(Context ctx) {
         return new File(ctx.getCacheDir(), "tts_cache");
     }
 
     private static File ttsCacheFind(Context ctx, String hash) {
-        File[] fs = ttsCacheDir(ctx).listFiles((d, n) -> n.startsWith(hash + "."));
+        File persistent = findInDir(ttsCacheDir(ctx), hash);
+        if (persistent != null) return persistent;
+        return findInDir(legacyTtsCacheDir(ctx), hash);
+    }
+
+    private static File findInDir(File dir, String hash) {
+        File[] fs = dir.listFiles((d, n) -> n.startsWith(hash + "."));
         return (fs != null && fs.length > 0) ? fs[0] : null;
     }
 
@@ -765,6 +789,41 @@ public final class HermesModHelper {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private static File waveSidecar(File audioFile) {
+        String name = audioFile.getName();
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        return new File(audioFile.getParentFile(), base + ".wave");
+    }
+
+    // Sidecar format: int32 count + float32 RMS values (big-endian). Null on any mismatch.
+    private static float[] loadWaveSidecar(File audioFile) {
+        try {
+            File side = waveSidecar(audioFile);
+            if (!side.isFile()) return null;
+            byte[] raw;
+            try (FileInputStream in = new FileInputStream(side)) { raw = readAll(in); }
+            if (raw == null || raw.length < 4) return null;
+            java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(raw);
+            int n = bb.getInt();
+            if (n <= 0 || n > 4096 || raw.length < 4 + n * 4) return null;
+            float[] w = new float[n];
+            for (int i = 0; i < n; i++) w[i] = bb.getFloat();
+            return w;
+        } catch (Throwable ignored) { return null; }
+    }
+
+    private static void saveWaveSidecar(File audioFile, float[] wave) {
+        if (audioFile == null || wave == null || wave.length == 0) return;
+        try {
+            File side = waveSidecar(audioFile);
+            java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(4 + wave.length * 4);
+            bb.putInt(wave.length);
+            for (float v : wave) bb.putFloat(v);
+            try (FileOutputStream fos = new FileOutputStream(side)) { fos.write(bb.array()); }
+        } catch (Throwable ignored) {}
     }
 
     private static void ttsCacheSave(Context ctx, String hash, byte[] data, String mime) {
@@ -805,8 +864,14 @@ public final class HermesModHelper {
             // Only a fresh download is worth publishing; replays would duplicate Music/Hermes entries.
             if (justDownloaded) publishToMusic(ctx, data, mime, ext);
 
-            // Extract waveform data from audio file
-            extractWaveform(ctx, out.getAbsolutePath(), cleanText);
+            // Waveform: instant from sidecar if present; decode in background only when missing.
+            float[] cachedWave = loadWaveSidecar(out);
+            if (cachedWave != null && cachedWave.length > 0) {
+                sWaveformData = cachedWave;
+                prepareWordHighlighting(cleanText);
+            } else {
+                extractWaveform(ctx, out.getAbsolutePath(), cleanText);
+            }
 
             mp = new MediaPlayer();
             mp.setAudioAttributes(new AudioAttributes.Builder()
@@ -991,6 +1056,14 @@ public final class HermesModHelper {
             }
 
             final float[] finalWaveform = waveform;
+            // Persist sidecar next to the cached clip so next tap draws instantly (no decode).
+            try {
+                String hash = ttsHash(cleanText);
+                if (hash != null && finalWaveform != null) {
+                    File saved = findInDir(ttsCacheDir(ctx), hash);
+                    if (saved != null) saveWaveSidecar(saved, finalWaveform);
+                }
+            } catch (Throwable ignored) {}
             MAIN.post(() -> {
                 if (finalWaveform != null && finalWaveform.length > 0) {
                     sWaveformData = finalWaveform;
