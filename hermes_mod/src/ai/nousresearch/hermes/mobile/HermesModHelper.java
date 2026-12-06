@@ -83,7 +83,7 @@ public final class HermesModHelper {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService EXEC = Executors.newCachedThreadPool();
     private static final int TTS_CACHE_MAX = 30;
-    private static final int WAVEFORM_BARS = 24;
+    private static final int WAVEFORM_BARS = 72;
 
     private static volatile Application sApp;
     private static volatile WeakReference<Activity> sTopActivity = new WeakReference<>(null);
@@ -683,6 +683,10 @@ public final class HermesModHelper {
         });
     }
 
+    /** Exact public save location (shared storage, no permission needed on API 29+ via MediaStore):
+     *  /storage/emulated/0/Music/Hermes/hermes_speak_<millis>.<ext>  (Audio collection, RELATIVE_PATH=Music/Hermes).
+     *  App-private persistent cache (survives updates, readable by any future version of this app):
+     *  <files>/tts_cache/<sha256>.<ext>  (+ <sha256>.wave waveform sidecar). */
     /** Publish audio into Music/Hermes via MediaStore (no storage permission needed on API 29+). */
     private static String publishToMusic(Context ctx, byte[] data, String mime, String ext) {
         try {
@@ -740,8 +744,11 @@ public final class HermesModHelper {
             if (hash == null) return;
             if (ttsCacheFind(app, hash) != null) return; // already downloaded
             ttsCacheSave(app, hash, audio, mime);
-            publishToMusic(app, audio, mime, extForMime(mime));
-            HermesLog.i("tts", "auto_downloaded " + audio.length);
+            File savedFile = findInDir(ttsCacheDir(app), hash);
+            String dest = publishToMusic(app, audio, mime, extForMime(mime));
+            HermesLog.i("tts", "auto_downloaded " + audio.length
+                    + " files=" + (savedFile != null ? savedFile.getAbsolutePath() : "<files>/tts_cache/" + hash)
+                    + " music=" + dest);
         } catch (Throwable t) { HermesLog.w("tts", "auto download failed", t); }
     }
 
@@ -866,6 +873,7 @@ public final class HermesModHelper {
         String ext = extForMime(mime);
         MediaPlayer mp = null;
         try {
+            if (data == null || data.length < 4) { toast("Audio unavailable"); return; }
             // Resolve persistent cache file first: repeat plays skip payload rewrite + decode entirely.
             File out = null;
             String hash = ttsHash(cleanText);
@@ -876,8 +884,12 @@ public final class HermesModHelper {
                     fos.write(data);
                 }
             }
+            if (!out.isFile() || out.length() < 4) { toast("Audio unavailable"); return; }
             // Only a fresh download is worth publishing; replays would duplicate Music/Hermes entries.
-            if (justDownloaded) publishToMusic(ctx, data, mime, ext);
+            if (justDownloaded) {
+                String dest = publishToMusic(ctx, data, mime, ext);
+                HermesLog.i("tts", "saved files=" + out.getAbsolutePath() + " music=" + dest);
+            }
 
             // Waveform: instant from sidecar next to the cached clip; decode only when missing.
             float[] cachedWave = loadWaveSidecar(out);
@@ -921,13 +933,28 @@ public final class HermesModHelper {
             });
             try {
                 mp.prepare();
-            } catch (Throwable e) {
-                try { mp.release(); } catch (Throwable ignored) {}
-                synchronized (AUDIO_LOCK) {
-                    if (myEpoch == sPlayEpoch) { sIsPlaying = false; sPlayingKey = null; }
+            } catch (Throwable e1) {
+                // status=0x1 (MEDIA_ERROR_UNKNOWN) on prepare: retry once from a fresh temp file.
+                boolean retried = false;
+                try {
+                    File retry = new File(ctx.getFilesDir(), "hermes_speak_retry_" + myEpoch + ext);
+                    try (FileOutputStream fos = new FileOutputStream(retry)) { fos.write(data); }
+                    mp.reset();
+                    mp.setDataSource(retry.getAbsolutePath());
+                    mp.prepare();
+                    retried = true;
+                } catch (Throwable e2) {
+                    HermesLog.w("tts", "audio prepare failed after retry", e2);
                 }
-                hidePlaybackBar();
-                throw e;
+                if (!retried) {
+                    try { mp.release(); } catch (Throwable ignored) {}
+                    synchronized (AUDIO_LOCK) {
+                        if (myEpoch == sPlayEpoch) { sIsPlaying = false; sPlayingKey = null; }
+                    }
+                    hidePlaybackBar();
+                    toast("Audio unavailable: prepare failed");
+                    return;
+                }
             }
             synchronized (AUDIO_LOCK) {
                 if (myEpoch != sPlayEpoch) {
@@ -1100,6 +1127,7 @@ public final class HermesModHelper {
                 String hash = ttsHash(cleanText);
                 if (hash != null && finalWaveform != null) {
                     File saved = findInDir(ttsCacheDir(ctx), hash);
+                    if (saved == null) saved = findInDir(legacyTtsCacheDir(ctx), hash);
                     if (saved != null) saveWaveSidecar(saved, finalWaveform);
                 }
             } catch (Throwable ignored) {}
@@ -1594,7 +1622,7 @@ public final class HermesModHelper {
                 int i = (int) (x / slot);
                 if (i < 0) i = 0;
                 if (i >= n) i = n - 1;
-                setPlaybackPosition(i + 0.5f);
+                snapToPosition(i + 0.5f);
                 int seekPos = (int) (sAudioDurationMs * ((i + 0.5f) / n));
                 try { sMediaPlayer.seekTo(seekPos); } catch (Throwable ignored) {}
                 return true;
@@ -1605,8 +1633,16 @@ public final class HermesModHelper {
         public void setPlaybackPosition(float pos) {
             if (pos < 0f) pos = 0f;
             if (waveformData != null && pos > waveformData.length) pos = waveformData.length;
-            // Snap on seek / big jumps so smoothing never lags behind a tap.
-            if (displayedPos < 0f || Math.abs(pos - displayedPos) > 2.0f) displayedPos = pos;
+            // Only snap on (re)start / explicit seek; normal playback eases 0->100% continuously.
+            if (displayedPos < 0f) displayedPos = pos;
+            this.playbackPos = pos;
+            invalidate();
+        }
+
+        public void snapToPosition(float pos) {
+            if (pos < 0f) pos = 0f;
+            if (waveformData != null && pos > waveformData.length) pos = waveformData.length;
+            displayedPos = pos;
             this.playbackPos = pos;
             invalidate();
         }
@@ -1623,8 +1659,11 @@ public final class HermesModHelper {
             // Smooth edge: chase the real playhead so motion is continuous, not stepped frames.
             if (displayedPos >= 0f && playbackPos >= 0f) {
                 float diff = playbackPos - displayedPos;
-                if (Math.abs(diff) < 0.005f) displayedPos = playbackPos;
-                else displayedPos += diff * 0.35f;
+                if (Math.abs(diff) < 0.01f) displayedPos = playbackPos;
+                else {
+                    displayedPos += diff * 0.18f;
+                    if (Math.abs(diff) > 0.02f) postInvalidateOnAnimation();
+                }
             } else if (playbackPos >= 0f) {
                 displayedPos = playbackPos;
             }

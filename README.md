@@ -12,7 +12,7 @@ No root, no Xposed. The project decodes the upstream APK with apktool, applies t
 
 ## Download
 
-Latest signed build: [v1.8.3](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/v1.8.3) — `hermes-mobile-mod-v1.8.3.apk` (109 MB, `versionName 1.8.3`, `minSdk 29`).
+Latest signed build: [v1.8.4](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/v1.8.4) — `hermes-mobile-mod-v1.8.4.apk` (109 MB, `versionName 1.8.4`, `minSdk 29`).
 
 Rolling build: [Latest Build](https://github.com/sarvesh173/hermes-mobile-mod/releases/tag/latest-build).
 
@@ -204,6 +204,11 @@ Read this before you publish a fork or hand someone an APK.
 - **The mod forwards the credential the app already stores** as `X-Hermes-Session-Token`. It adds no Android permissions, but it does write audio to `Music/Hermes` and generated images to `Pictures/Hermes` through MediaStore. A patched app holding your session token deserves the same care as the real one: install only APKs you built or downloaded from this repo's Releases, and prefer a private network over plain HTTP.
 
 - **Diagnostics are redacted, but redact again before sharing.** Logs no longer print the resolved endpoint host, session token, or bearer key. Connection-failure exception text can still include the host/IP, so redact logs before posting them publicly.
+
+## Exact save locations
+
+- Downloaded/played audio (persistent, survives in-place updates): `<app files>/tts_cache/<sha256>.<ext>` plus waveform sidecar `<sha256>.wave`. On device: `/data/data/ai.nousresearch.hermes.mobile/files/tts_cache/...` (app-private; any future version of this app reads it back).
+- Public copy (visible in any music player): `/storage/emulated/0/Music/Hermes/hermes_speak_<millis>.<ext>` via MediaStore (`RELATIVE_PATH=Music/Hermes`). No storage permission is needed on Android 10+ for either path.
 
 ## Cost and limits
 
