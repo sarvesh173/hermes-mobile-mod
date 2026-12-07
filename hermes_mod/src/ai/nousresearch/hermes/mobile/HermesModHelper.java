@@ -40,6 +40,9 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -211,21 +214,27 @@ public final class HermesModHelper {
     }
 
     private static final String SPINNER_TAG = "hermes_spin";
+    private static final String BAR_TAG = "hermes_bar";
 
-    // Real download progress: 0..100 while a TTS fetch runs, -1 = idle (no pill).
+    // -1 = idle (no pill), -2 = waiting for the first response byte (no real % yet), 0..100 = body read.
+    private static final int PROGRESS_WAITING = -2;
     private static volatile int sDownloadProgress = -1;
     private static volatile int sLastPostedPct = -1;
     private static volatile int sProgressGen = 0;
     private static volatile TextView sProgressText = null;
+    private static volatile Handler sProgressPulse = null;
+    private static volatile int sShownPct = -1; // last integer actually painted in the pill
+    private static volatile android.animation.ValueAnimator sProgressTween = null;
 
     public static int getDownloadProgress() { return sDownloadProgress; }
 
     /** Report bytes/total from any thread (HermesBridge read loop); coalesced to % steps, drawn on main. */
     public static void setDownloadProgress(int pct) {
-        if (pct < -1) pct = -1;
+        if (pct < PROGRESS_WAITING) pct = -1;
         if (pct > 100) pct = 100;
         sDownloadProgress = pct;
-        if (pct == 0) sProgressGen++; // new download invalidates a pending finish-hide
+        // A new download (waiting or first byte) invalidates a pending finish-hide.
+        if (pct == PROGRESS_WAITING || pct == 0) sProgressGen++;
         if (pct == sLastPostedPct) return;
         sLastPostedPct = pct;
         final int p = pct;
@@ -236,7 +245,7 @@ public final class HermesModHelper {
     public static void finishDownloadProgress() {
         setDownloadProgress(100);
         final int gen = ++sProgressGen;
-        MAIN.postDelayed(() -> { if (sProgressGen == gen) setDownloadProgress(-1); }, 600);
+        MAIN.postDelayed(() -> { if (sProgressGen == gen) setDownloadProgress(-1); }, 450);
     }
 
     private static void updateProgressView(int p) {
@@ -244,10 +253,19 @@ public final class HermesModHelper {
             Activity act = sTopActivity == null ? null : sTopActivity.get();
             FrameLayout root = act == null ? null : act.findViewById(android.R.id.content);
             if (root == null) return;
-            if (p < 0) {
-                android.view.View v = root.findViewWithTag(SPINNER_TAG);
-                if (v != null) root.removeView(v);
+            if (p == -1) {
+                stopProgressPulse();
+                if (sProgressTween != null) { sProgressTween.cancel(); sProgressTween = null; }
                 sProgressText = null;
+                sShownPct = -1;
+                final android.view.View gone = root.findViewWithTag(SPINNER_TAG);
+                if (gone != null) {
+                    gone.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f)
+                            .setDuration(140)
+                            .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                            .withEndAction(() -> { android.view.ViewParent par = gone.getParent(); if (par instanceof ViewGroup) ((ViewGroup) par).removeView(gone); })
+                            .start();
+                }
                 return;
             }
             TextView tv = sProgressText;
@@ -274,7 +292,7 @@ public final class HermesModHelper {
                 tv.setGravity(android.view.Gravity.CENTER);
                 tv.setMinWidth((int) (44 * d));
                 // Seed real text before layout: an empty TextView paints a blank pill.
-                tv.setText("100%");
+                tv.setText(p == PROGRESS_WAITING ? "Loading..." : "0%");
                 box.addView(tv);
                 FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(-2, -2);
                 flp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
@@ -284,16 +302,71 @@ public final class HermesModHelper {
                 int insetTop = wi == null ? 0 : wi.getSystemWindowInsetTop();
                 flp.topMargin = (int) (8 * d) + insetTop;
                 box.setElevation(6 * d);
+                box.setAlpha(0f);
+                box.setScaleX(0.90f);
+                box.setScaleY(0.90f);
+                box.setTranslationY(-6 * d);
                 root.addView(box, flp);
                 box.bringToFront();
+                box.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                        .setDuration(180)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                        .start();
+                sShownPct = p == PROGRESS_WAITING ? -1 : 0; // seed text above is "0%"
                 sProgressText = tv;
             }
-            tv.setText((100 - p) + "%");
+            if (p == PROGRESS_WAITING) {
+                if (sProgressTween != null) { sProgressTween.cancel(); sProgressTween = null; }
+                sShownPct = -1;
+                tv.setText("Loading...");
+                startProgressPulse(tv);
+            } else {
+                stopProgressPulse();
+                tv.setAlpha(1f);
+                // p is percent complete: 0 at start, 100 at finish. Tween only the painted digits.
+                if (sShownPct < 0) { sShownPct = p; tv.setText(p + "%"); }
+                else if (sShownPct != p) {
+                    final TextView label = tv;
+                    if (sProgressTween != null) sProgressTween.cancel();
+                    android.animation.ValueAnimator a = android.animation.ValueAnimator.ofInt(sShownPct, p);
+                    a.setDuration(200);
+                    a.addUpdateListener(an -> {
+                        if (sProgressText != label) return;
+                        sShownPct = (int) an.getAnimatedValue();
+                        label.setText(sShownPct + "%");
+                    });
+                    sProgressTween = a;
+                    a.start();
+                }
+            }
         } catch (Throwable t) { HermesLog.w("ui", "progress pill failed", t); }
     }
 
-    /** Percent pill while cloud audio downloads (0% until the read loop reports). */
-    public static void showSpinner() { setDownloadProgress(0); }
+    /** Phase A: no response byte yet, so pulse the label instead of inventing a percentage. */
+    private static void startProgressPulse(final TextView tv) {
+        stopProgressPulse();
+        final Handler h = new Handler(Looper.getMainLooper());
+        sProgressPulse = h;
+        final long start = android.os.SystemClock.uptimeMillis();
+        h.post(new Runnable() {
+            @Override public void run() {
+                if (sProgressPulse != h || sProgressText != tv) return;
+                if (tv.getWindowToken() == null) { stopProgressPulse(); return; } // activity gone
+                long t = android.os.SystemClock.uptimeMillis() - start;
+                tv.setAlpha(0.65f + 0.35f * (float) ((Math.sin(t / 260.0) + 1) / 2));
+                h.postDelayed(this, 16);
+            }
+        });
+    }
+
+    private static void stopProgressPulse() {
+        Handler h = sProgressPulse;
+        sProgressPulse = null;
+        if (h != null) h.removeCallbacksAndMessages(null);
+    }
+
+    /** Indeterminate pill until HermesBridge's read loop reports the first real byte. */
+    public static void showSpinner() { setDownloadProgress(PROGRESS_WAITING); }
 
     public static void hideSpinner() { setDownloadProgress(-1); }
 
@@ -360,8 +433,6 @@ public final class HermesModHelper {
             synchronized (AUDIO_LOCK) {
                 if (myEpoch != sPlayEpoch) return;
             }
-            hideSpinner();
-
             if (audio != null && audio.length > 64) {
                 sFailedKey = null;
                 if (appCtx != null && hash != null) ttsCacheSave(appCtx, hash, audio, mimeOut[0]);
@@ -377,6 +448,7 @@ public final class HermesModHelper {
                 sFailedKey = key;
                 sFailedAt = System.currentTimeMillis();
                 HermesLog.i("tts", "cloud failed");
+                hideSpinner();
                 showRetry(rawText, fetcher);
             }
         });
@@ -514,6 +586,11 @@ public final class HermesModHelper {
             try {
                 FrameLayout root = act.findViewById(android.R.id.content);
                 if (root == null) return;
+                // De-dupe: an exiting (or doubly-shown) bar is still parented; drop it before the new one.
+                View prev = sBarView;
+                if (prev != null && prev.getParent() instanceof ViewGroup) ((ViewGroup) prev.getParent()).removeView(prev);
+                View stale = root.findViewWithTag(BAR_TAG);
+                if (stale != null) root.removeView(stale);
                 float d = act.getResources().getDisplayMetrics().density;
 
                 // Single compact horizontal row — ChatGPT-style voice player.
@@ -592,8 +669,18 @@ public final class HermesModHelper {
                 lp.topMargin = (int) (64 * d);
                 lp.leftMargin = (int) (12 * d);
                 lp.rightMargin = (int) (12 * d);
+                // Seed the enter state before the first layout pass so the bar never flashes at full size.
+                bar.setTag(BAR_TAG);
+                bar.setAlpha(0f);
+                bar.setScaleX(0.92f);
+                bar.setScaleY(0.92f);
+                bar.setTranslationY(-8 * d);
                 root.addView(bar, lp);
                 sBarView = bar;
+                bar.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                        .setDuration(320)
+                        .setInterpolator(new PathInterpolator(0.2f, 0.9f, 0.25f, 1f))
+                        .start();
 
                 final int[] lastSec = {-1};
                 final int[] lastDur = {-1};
@@ -632,11 +719,13 @@ public final class HermesModHelper {
                                 ((android.widget.ImageView) sBarPlay).setImageDrawable(playPauseDrawable(playing));
                             }
                         }
-                        if (dur > 0 && sWaveformData != null && sBarWaveform instanceof WaveformView) {
-                            float idx = (float) pos * sWaveformData.length / (float) dur;
+                        float[] wd = sWaveformData;
+                        Object wf = sBarWaveform;
+                        if (dur > 0 && wd != null && wf instanceof WaveformView) {
+                            float idx = (float) pos * wd.length / (float) dur;
                             if (idx < 0f) idx = 0f;
                             if (idx > sWaveformData.length) idx = sWaveformData.length;
-                            ((WaveformView) sBarWaveform).setPlaybackPosition(idx);
+                            ((WaveformView) wf).setPlaybackPosition(idx);
                         }
                         timer.postDelayed(this, 16);
                     }
@@ -673,15 +762,17 @@ public final class HermesModHelper {
     }
 
 
-    // Apple-style press feedback: immediate scale on touch-down (0.97), spring back on release.
+    // Apple-style press feedback: 70ms press-in, 200ms spring back on release.
     private static void attachApplePress(android.view.View v) {
         v.setOnTouchListener((view, ev) -> {
             if (ev.getAction() == android.view.MotionEvent.ACTION_DOWN) {
                 view.animate().cancel();
-                view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(80).start();
+                view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(70)
+                        .setInterpolator(new DecelerateInterpolator()).start();
             } else if (ev.getAction() == android.view.MotionEvent.ACTION_UP
                     || ev.getAction() == android.view.MotionEvent.ACTION_CANCEL) {
-                view.animate().scaleX(1f).scaleY(1f).setDuration(160).start();
+                view.animate().scaleX(1f).scaleY(1f).setDuration(200)
+                        .setInterpolator(new OvershootInterpolator(2.2f)).start();
             }
             return false;
         });
@@ -754,8 +845,11 @@ public final class HermesModHelper {
                 ((ViewGroup) v.getParent()).removeView(v);
                 return;
             }
-            // Soft stop: fade/scale out so the bar doesn't pop off mid-sentence.
-            v.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(120)
+            // Soft stop: fade/scale/rise out so the bar doesn't pop off mid-sentence.
+            final float d = ctx.getResources().getDisplayMetrics().density;
+            v.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).translationY(-6 * d)
+                    .setDuration(200)
+                    .setInterpolator(new PathInterpolator(0.4f, 0f, 1f, 1f))
                     .withEndAction(() -> {
                         ViewGroup p = (ViewGroup) v.getParent();
                         if (p != null) p.removeView(v);

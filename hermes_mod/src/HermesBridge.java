@@ -241,6 +241,8 @@ public final class HermesBridge {
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");
             // Universal auth: use the credential the app already stores for this instance.
+            c.setRequestProperty("Accept-Encoding", "identity");
+            // Universal auth: use the credential the app already stores for this instance.
             c.setRequestProperty("Authorization", "Bearer " + token);
             c.setRequestProperty("X-Hermes-Session-Token", token);
             c.getOutputStream().write(body);
@@ -270,12 +272,12 @@ public final class HermesBridge {
             // responses (total<=0) sit at 0% until done; upgrade only if the server ever drops it.
             long total = c.getContentLengthLong();
             long read = 0;
-            HermesModHelper.setDownloadProgress(0);
             while ((n = in.read(buf)) > 0) {
                 bo.write(buf, 0, n);
                 read += n;
                 if (total > 0) HermesModHelper.setDownloadProgress((int) (read * 100 / total));
             }
+            HermesLog.i("tts", "bridge body total=" + total + " enc=" + c.getContentEncoding());
             in.close();
             org.json.JSONObject o = new org.json.JSONObject(bo.toString("UTF-8"));
             String url = o.optString("data_url");
