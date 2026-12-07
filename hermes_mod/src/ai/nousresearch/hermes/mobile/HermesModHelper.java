@@ -271,11 +271,21 @@ public final class HermesModHelper {
                 tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                 tv.setTextSize(13);
                 tv.setIncludeFontPadding(false);
+                tv.setGravity(android.view.Gravity.CENTER);
+                tv.setMinWidth((int) (44 * d));
+                // Seed real text before layout: an empty TextView paints a blank pill.
+                tv.setText("100%");
                 box.addView(tv);
                 FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(-2, -2);
                 flp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
-                flp.topMargin = (int) (8 * d);
+                // 8dp from the window top sits under the status bar on an edge-to-edge activity, which
+                // hid the digits; offset by the top inset and keep the pill above the player bar.
+                android.view.WindowInsets wi = root.getRootWindowInsets();
+                int insetTop = wi == null ? 0 : wi.getSystemWindowInsetTop();
+                flp.topMargin = (int) (8 * d) + insetTop;
+                box.setElevation(6 * d);
                 root.addView(box, flp);
+                box.bringToFront();
                 sProgressText = tv;
             }
             tv.setText((100 - p) + "%");
@@ -304,6 +314,7 @@ public final class HermesModHelper {
                 return;
             }
             stopAudio();
+            showSpinner(); // every caller gets the pill, not just HermesBridge.handleAction
             sIsPlaying = true;
             sPlayingKey = key;
             myEpoch = sPlayEpoch;
@@ -730,15 +741,25 @@ public final class HermesModHelper {
         MAIN.post(() -> {
             Handler t = sBarTimer;
             if (t != null) { t.removeCallbacksAndMessages(null); sBarTimer = null; }
-            View v = sBarView;
-            if (v != null && v.getParent() instanceof ViewGroup) {
-                ((ViewGroup) v.getParent()).removeView(v);
-            }
+            final View v = sBarView;
             sBarView = null;
             sBarText = null;
             sBarPlay = null;
             sBarSpeed = null;
             sBarWaveform = null;
+            if (v == null || !(v.getParent() instanceof ViewGroup)) return;
+            Context ctx = v.getContext();
+            Activity owner = ctx instanceof Activity ? (Activity) ctx : null;
+            if (owner != null && (owner.isDestroyed() || owner.isFinishing())) {
+                ((ViewGroup) v.getParent()).removeView(v);
+                return;
+            }
+            // Soft stop: fade/scale out so the bar doesn't pop off mid-sentence.
+            v.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(120)
+                    .withEndAction(() -> {
+                        ViewGroup p = (ViewGroup) v.getParent();
+                        if (p != null) p.removeView(v);
+                    }).start();
         });
     }
 

@@ -73,13 +73,18 @@ public final class HermesBridge {
                     if (hash == null || !QUEUED.add(hash)) return;
                     queued = true;
                     if (HermesModHelper.isCached(clean)) return;
+                    HermesModHelper.showSpinner();
                     final String[] mime = new String[1];
                     byte[] audio = requestServerTts(clean, mime);
                     if (audio != null && audio.length > 64) {
                         HermesModHelper.cacheDownloaded(clean, audio, mime[0]);
+                        HermesModHelper.finishDownloadProgress();
+                    } else {
+                        HermesModHelper.hideSpinner();
                     }
                 } catch (Throwable t) {
                     HermesLog.w("tts", "auto download failed", t);
+                    HermesModHelper.hideSpinner();
                 } finally {
                     if (queued) QUEUED.remove(hash);
                 }
