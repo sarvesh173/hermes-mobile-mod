@@ -71,7 +71,7 @@ The mod has no separate settings screen. Its options are in the app's per-chat s
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| Auto-download audio | Always on | No in-app toggle in this build; rebuild with `ModState.autoDownload` off to disable background fetching. |
+| Auto-download audio (mod-added row) | Per-chat settings sheet | On | When on, completed streamed replies are fetched in the background and saved to the cache and `Music/Hermes`. When off, audio is fetched only when you tap **Speak**. |
 | Playback speed | Player bar | 1x | Cycles 1x → 1.25x → 1.5x → 1.75x → 2x for the current playback. Not saved. |
 
 The auto-download choice is saved in the `hermes_mod_state` SharedPreferences. Turn auto-download off if your TTS provider bills per request or per character and you do not want background synthesis for every reply.
