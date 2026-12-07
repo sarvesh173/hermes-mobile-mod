@@ -1337,7 +1337,8 @@ public final class HermesModHelper {
         sHighlightTimer = new Handler(Looper.getMainLooper());
         sHighlightTimer.post(new Runnable() {
             @Override public void run() {
-                if (sBarView == null || sMediaPlayer == null || sSpannableText == null) return;
+                if (sBarView == null || sMediaPlayer == null || sSpannableText == null
+                        || sWordStartOffsets == null || sWordStartOffsets.length == 0) return;
                 int pos = 0;
                 try { pos = sMediaPlayer.getCurrentPosition(); } catch (Throwable ignored) {}
                 if (sAudioDurationMs <= 0) {

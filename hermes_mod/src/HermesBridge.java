@@ -158,6 +158,10 @@ public final class HermesBridge {
         try {
             resolveEndpoint();
             String base = sBase != null ? sBase : FALLBACK_BASE;
+            if (base == null || base.isEmpty()) {
+                HermesLog.setTtsDiag("no paired server for TTS");
+                return null;
+            }
             String prof = sProfile != null && sProfile.b != null ? sProfile.b : "default";
             String endpoint = base + "/api/audio/speak?profile=" + java.net.URLEncoder.encode(prof, "UTF-8");
             byte[] body = ("{\"text\":" + org.json.JSONObject.quote(cleanText) + "}").getBytes("UTF-8");

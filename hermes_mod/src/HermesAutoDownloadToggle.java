@@ -11,8 +11,9 @@ public final class HermesAutoDownloadToggle implements w16 {
     }
 
     private static void showDialog() {
-        final android.content.Context ctx = hermesmod.ModState.app();
-        if (ctx == null) return;
+        android.app.Activity act = ai.nousresearch.hermes.mobile.HermesModHelper.getTopActivity();
+        if (act == null || act.isFinishing()) return;
+        final android.content.Context ctx = act;
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             try {
                 boolean on = hermesmod.ModState.autoDownload;
