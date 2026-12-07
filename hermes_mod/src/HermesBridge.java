@@ -62,7 +62,6 @@ public final class HermesBridge {
                         vi2 m = (vi2) o;
                         if (m.b == null || !"assistant".equals(m.b)) continue;
                         if (m.c == null || m.c.isEmpty()) continue;
-                        if (m.a == null || !m.a.startsWith("stream:")) continue;
                         text = m.c;
                         break;
                     }
