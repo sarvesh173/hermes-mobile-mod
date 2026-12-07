@@ -16,9 +16,13 @@ public final class HermesBridge {
 
     public static void init(Application app) {
         if (app == null) return;
-        sApp = app;
-        hermesmod.ModState.init(app);
-        HermesModHelper.init(app);
+        try {
+            sApp = app;
+            hermesmod.ModState.init(app);
+            HermesModHelper.init(app);
+        } catch (Throwable t) {
+            try { HermesLog.w("ui", "init failed", t); } catch (Throwable ignored) {}
+        }
     }
 
     /** Chat screen hands us its real (instanceId, profileId) pair at controller creation. */
@@ -27,15 +31,19 @@ public final class HermesBridge {
     }
 
     public static void captureProfile(psc profile) {
-        if (profile != null) sProfile = profile;
+        try { if (profile != null) sProfile = profile; } catch (Throwable ignored) {}
     }
 
     private static final java.util.Set<String> QUEUED = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public static void renderSpeakButton(vi2 msg, je3 composer) {
-        if (msg == null || msg.c == null || msg.c.isEmpty()) return;
-        // Use the app's own message-action chip builder: Plain (no background), 44dp box, 16dp icon.
-        jda.a(bfi.b(), "Speak", 16.0f, new HermesModAction(0, msg.c), composer, 0x30);
+        // Boundary: this is called from the app's Compose bubble renderer. Never throw into it.
+        try {
+            if (msg == null || msg.c == null || msg.c.isEmpty()) return;
+            jda.a(bfi.b(), "Speak", 16.0f, new HermesModAction(0, msg.c), composer, 0x30);
+        } catch (Throwable t) {
+            try { HermesLog.w("ui", "speak button failed", t); } catch (Throwable ignored) {}
+        }
     }
 
     /** Called once per completed stream (jji ov3 branch), never per token delta. */
@@ -82,6 +90,7 @@ public final class HermesBridge {
     }
 
     public static void renderImageGenButton(je3 composer) {
+      try {
         g3h.e(
             dki.h(),
             "Create image",
@@ -100,9 +109,13 @@ public final class HermesBridge {
             0,
             0xfe8
         );
+      } catch (Throwable t) {
+        try { HermesLog.w("ui", "image button failed", t); } catch (Throwable ignored) {}
+      }
     }
 
     public static void handleAction(int kind, String text) {
+      try {
         if (kind == 0) {
             if (text == null || text.trim().isEmpty()) return;
             HermesModHelper.showSpinner();
@@ -123,12 +136,19 @@ public final class HermesBridge {
         } else if (kind == 1) {
             HermesModHelper.openImageGenDialog();
         }
+      } catch (Throwable t) {
+        try { HermesLog.w("ui", "action failed", t); } catch (Throwable ignored) {}
+      }
     }
 
     public static void showLogs() {
-        Activity act = HermesModHelper.getTopActivity();
-        if (act != null && !act.isFinishing()) {
-            HermesModHelper.showLogDialog(act);
+        try {
+            Activity act = HermesModHelper.getTopActivity();
+            if (act != null && !act.isFinishing()) {
+                HermesModHelper.showLogDialog(act);
+            }
+        } catch (Throwable t) {
+            try { HermesLog.w("ui", "logs failed", t); } catch (Throwable ignored) {}
         }
     }
 

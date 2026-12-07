@@ -20,7 +20,7 @@ Latest signed build: [Latest Build](https://github.com/sarvesh173/hermes-mobile-
 | --- | --- |
 | **Speak, per message** | A Speak action appears under each assistant reply. One tap sends that reply's text to your Hermes server (`POST /api/audio/speak`), plays the returned audio, and a second tap stops it. The same reply replays from cache on later taps. |
 | **Waveform player** | A compact bar at the top of the chat during playback: play/pause, waveform, elapsed / total time, a speed control (1x → 1.25x → 1.5x → 1.75x → 2x), and stop. Tap anywhere on the waveform to seek. |
-| **Background auto-download** | On by default (turn it off in [Settings](#settings)). When a streamed assistant reply completes, its audio is fetched in the background and written to the cache and to `Music/Hermes`, so the Speak tap is instant and the clip is already in your music library. One TTS request per completed reply — see [Cost](#cost-and-limits). |
+| **Background auto-download** | On by default (always on; no in-app toggle at present). When a streamed assistant reply completes, its audio is fetched in the background and written to the cache and to `Music/Hermes`, so the Speak tap is instant and the clip is already in your music library. One TTS request per completed reply — see [Cost](#cost-and-limits). |
 | **MediaStore save** | Audio is published as `Music/Hermes/hermes_speak_<millis>.<ext>` through MediaStore, with the extension and mime type matched to the returned audio. No storage permission on Android 10+. |
 | **AI image generation** | **Create image** in the composer toolbar opens a prompt dialog: Flux Square 1024×1024, Portrait 768×1024, Landscape 1024×768, or AI Horde SDXL. Flux modes call Pollinations' Flux API and fall back to AI Horde on failure. The result is previewed in the dialog, with **Save** (to `Pictures/Hermes`) and **Share** actions. |
 | **Diagnostics** | A diagnostics button in the chat screen opens **Developer logs** and **TTS diagnostics**, readable and shareable in-app — no logcat required. |
@@ -55,7 +55,7 @@ The app has three dex files; the overlay is added as a fourth. Nothing is patche
 | `HermesBridge` | endpoint lookup, HTTP to `/api/audio/speak`, button rendering, action dispatch |
 | `HermesModHelper` | player UI, waveform decode, cache, MediaStore writes, image generation |
 | `HermesModAction` | one-method callback implementing the app's obfuscated action interface |
-| `HermesSettings` / `HermesAutoDownloadToggle` | callbacks for the mod's auto-download row in the per-chat settings sheet |
+| `HermesSettings` / `HermesAutoDownloadToggle` | settings callbacks (reserved; no in-app row at present) |
 | `hermesmod.ModState` | auto-download preference (`hermes_mod_state` SharedPreferences) |
 | `HermesLog` | file log at `files/hermes_mod.log`, reset once it exceeds 200 KB |
 
@@ -168,7 +168,7 @@ The mod has no separate settings screen. Its options live in the app's per-chat 
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| Auto-download audio (mod-added row) | Per-chat settings sheet | On | When on, completed streamed assistant replies are fetched in the background and saved to the cache and `Music/Hermes`. When off, audio is fetched only when you tap **Speak** (cached clips still play offline). |
+| Auto-download audio | Always on | In this build the per-chat toggle row is disabled; rebuild with `ModState.autoDownload` off to disable background fetching. |
 | Playback speed | Player bar | 1x | Cycles 1x → 1.25x → 1.5x → 1.75x → 2x for the current playback. Not saved. |
 
 The auto-download choice is saved in the `hermes_mod_state` SharedPreferences and restored on launch; tapping the row shows a confirmation toast ("Auto-download on/off"). The server used for TTS is the app's saved server instance (see above), not a mod setting.
@@ -202,7 +202,7 @@ Read this before you publish a fork or hand someone an APK.
 
 ## Cost and limits
 
-- **Auto-download is on by default.** Each completed streamed assistant reply triggers one TTS request (deduplicated, and skipped when the clip is already cached), whether or not you tap Speak. On a paid TTS provider that bills per character, a long chat bills every reply. Turn it off in [Settings](#settings), or rebuild with `ModState.autoDownload` defaulting to off. Reply text sent for speech is trimmed to 3,500 characters.
+- **Auto-download is on by default.** Each completed streamed assistant reply triggers one TTS request (deduplicated, and skipped when the clip is already cached), whether or not you tap Speak. On a paid TTS provider that bills per character, a long chat bills every reply. To disable it, rebuild with `ModState.autoDownload` defaulting to off. Reply text sent for speech is trimmed to 3,500 characters.
 - Audio clips stay in `Music/Hermes` and are never cleaned up. The on-device cache keeps at most 30 files (`TTS_CACHE_MAX`, including waveform sidecars) and evicts the oldest first.
 - Image generation sends your prompt to Pollinations or AI Horde depending on the selected mode (Flux modes fall back to AI Horde on failure). Those are third-party services with their own terms and retention; do not put private material in a prompt.
 - The patcher is pinned to one upstream app version. App updates will break the hooks until they are re-applied; there is no auto-update and no promise that a new Hermes release still has the same class names.
@@ -211,7 +211,7 @@ Read this before you publish a fork or hand someone an APK.
 
 - [ ] Bundle the server side: `mobile_tts` dashboard plugin and a reference `config.yaml`, so Speak works on a current Hermes without patching the auth allowlist.
 - [ ] In-app settings for the TTS key and fallback host (currently build-time only).
-- [ ] Cost guards for auto-download: Wi-Fi only, skip very long replies, per-chat off switch (the on/off row itself is in Settings).
+- [ ] Cost guards for auto-download: Wi-Fi only, skip very long replies, per-chat off switch (an in-app on/off row is planned).
 - [ ] Provider-agnostic image generation and an optional server-side proxy so prompts need not go to third parties.
 - [ ] Rebase tooling: a script that reports which hook sites moved after an upstream update.
 - [ ] Playback polish: lock-screen/media-session controls, resume position, delete-from-player.

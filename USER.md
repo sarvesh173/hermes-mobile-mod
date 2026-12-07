@@ -71,7 +71,7 @@ The mod has no separate settings screen. Its options are in the app's per-chat s
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| Auto-download audio (mod-added row) | Per-chat settings sheet | On | When on, completed streamed assistant replies are fetched in the background and saved to the cache and `Music/Hermes`. When off, audio is fetched only when you tap **Speak**. |
+| Auto-download audio | Always on | No in-app toggle in this build; rebuild with `ModState.autoDownload` off to disable background fetching. |
 | Playback speed | Player bar | 1x | Cycles 1x → 1.25x → 1.5x → 1.75x → 2x for the current playback. Not saved. |
 
 The auto-download choice is saved in the `hermes_mod_state` SharedPreferences. Turn auto-download off if your TTS provider bills per request or per character and you do not want background synthesis for every reply.
@@ -90,7 +90,7 @@ Open **Diagnostics** in the chat screen → **Developer logs** to read the log i
 | "Audio unavailable" | `bridge threw java.net.UnknownHostException: ...` | The saved host name cannot be resolved; check the server address in the app |
 | "Audio unavailable" | `bridge threw java.net.SocketTimeoutException: ...` | The 180 s read timeout was hit; the provider is slow |
 | "Audio unavailable" | `no paired server for TTS` / `endpoint lookup failed: ...` | The app has no saved server instance; add one in the app |
-| Unexpected TTS requests (cost) | `auto_downloaded ...` | Background auto-download is on; turn it off in the per-chat settings sheet (mod row) |
+| Unexpected TTS requests (cost) | `auto_downloaded ...` | Background auto-download is on; |
 | Audio plays, nothing in `Music/Hermes` | `save failed: ...` | The MediaStore publish failed |
 | Playback fails or is silent | `bridge ok ...` followed by `play error what=... extra=...` | The returned bytes could not be decoded (truncated or unsupported format) |
 | "Audio stopped" toast, nothing plays | `tap textLen=...` with no following `play ...` line | The same message was tapped while playing (tap again to stop), or playback was replaced by another tap |
