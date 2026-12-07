@@ -251,7 +251,9 @@ public final class HermesModHelper {
                 return;
             }
             TextView tv = sProgressText;
-            if (tv == null || tv.getParent() == null) {
+            // The pill must live in the *current* root: after an activity recreate the cached
+            // TextView is still parented to the dead hierarchy, so it would never draw again.
+            if (tv == null || tv.getParent() == null || root.findViewWithTag(SPINNER_TAG) == null) {
                 android.view.View old = root.findViewWithTag(SPINNER_TAG);
                 if (old != null) root.removeView(old);
                 float d = act.getResources().getDisplayMetrics().density;
@@ -589,7 +591,13 @@ public final class HermesModHelper {
                 sBarTimer = timer;
                 timer.post(new Runnable() {
                     @Override public void run() {
+                        // A stopped or replaced bar kills this loop; two 60fps timers over one bar
+                        // was reachable when a second clip started before hidePlaybackBar() ran.
+                        if (sBarTimer != timer) return;
                         if (sBarView == null) return;
+                        // The owning activity is gone (chat closed/recreated): its views are dead but
+                        // the statics still point at them, so stop touching them and drop the refs.
+                        if (act.isDestroyed()) { hidePlaybackBar(); return; }
                         int pos = 0;
                         int dur = fallbackDuration;
                         boolean playing = false;
@@ -1123,7 +1131,15 @@ public final class HermesModHelper {
             startHighlightTimer(top);
         } catch (Throwable t) {
             if (mp != null) { try { mp.release(); } catch (Throwable ignored) {} }
-            synchronized (AUDIO_LOCK) { if (myEpoch == sPlayEpoch) { sIsPlaying = false; sPlayingKey = null; } }
+            boolean mine;
+            synchronized (AUDIO_LOCK) {
+                // mp is assigned to sMediaPlayer before start(): if that throws, the released
+                // player must not stay reachable or every later timer/pause/seek hits a dead object.
+                if (sMediaPlayer == mp) sMediaPlayer = null;
+                mine = myEpoch == sPlayEpoch;
+                if (mine) { sIsPlaying = false; sPlayingKey = null; }
+            }
+            if (mine) { hidePlaybackBar(); stopHighlightTimer(); }
             toast("Audio play error: " + t.getMessage());
         }
     }
@@ -1334,11 +1350,19 @@ public final class HermesModHelper {
 
     private static void startHighlightTimer(Activity act) {
         stopHighlightTimer();
-        sHighlightTimer = new Handler(Looper.getMainLooper());
-        sHighlightTimer.post(new Runnable() {
+        // Local handle: the runnable must never reschedule through a static that another
+        // thread's stopHighlightTimer() may have nulled (NPE on the main looper).
+        final Handler h = new Handler(Looper.getMainLooper());
+        sHighlightTimer = h;
+        h.post(new Runnable() {
             @Override public void run() {
+                if (sHighlightTimer != h) return; // stopped or replaced
+                int[] starts = sWordStartOffsets;
+                int[] ends = sWordEndOffsets;
                 if (sBarView == null || sMediaPlayer == null || sSpannableText == null
-                        || sWordStartOffsets == null || sWordStartOffsets.length == 0) return;
+                        || starts == null || ends == null || starts.length == 0 || ends.length == 0) return;
+                // Both arrays are guarded and read once: a half-published pair must not index past its end.
+                int n = Math.min(starts.length, ends.length);
                 int pos = 0;
                 try { pos = sMediaPlayer.getCurrentPosition(); } catch (Throwable ignored) {}
                 if (sAudioDurationMs <= 0) {
@@ -1347,26 +1371,30 @@ public final class HermesModHelper {
                 if (sAudioDurationMs <= 0) return;
 
                 float progress = (float) pos / sAudioDurationMs;
-                int wordIndex = (int) (progress * sWordStartOffsets.length);
-                if (wordIndex >= sWordStartOffsets.length) wordIndex = sWordStartOffsets.length - 1;
+                int wordIndex = (int) (progress * n);
+                if (wordIndex >= n) wordIndex = n - 1;
                 if (wordIndex < 0) wordIndex = 0;
 
                 if (wordIndex != sLastHighlightedWord) {
                     sLastHighlightedWord = wordIndex;
                     updateWordHighlight(wordIndex);
                 }
-                sHighlightTimer.postDelayed(this, 250);
+                h.postDelayed(this, 250);
             }
         });
     }
 
     private static void updateWordHighlight(int wordIndex) {
-        if (sSpannableText == null || sWordStartOffsets == null || wordIndex < 0 ||
-                wordIndex >= sWordStartOffsets.length) return;
+        // Offsets are two separate statics republished from a decoder thread; bound-check both
+        // at the point of use or a half-published pair throws AIOOBE on the main looper.
+        int[] starts = sWordStartOffsets;
+        int[] ends = sWordEndOffsets;
+        if (sSpannableText == null || starts == null || ends == null
+                || wordIndex < 0 || wordIndex >= starts.length || wordIndex >= ends.length) return;
         Object[] oldSpans = sSpannableText.getSpans(0, sSpannableText.length(), ForegroundColorSpan.class);
         for (Object sp : oldSpans) sSpannableText.removeSpan(sp);
-        int start = sWordStartOffsets[wordIndex];
-        int end = sWordEndOffsets[wordIndex];
+        int start = starts[wordIndex];
+        int end = ends[wordIndex];
         if (start < end && end <= sSpannableText.length()) {
             sSpannableText.setSpan(new ForegroundColorSpan(0xFF4C7DF0), start, end,
                     Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
