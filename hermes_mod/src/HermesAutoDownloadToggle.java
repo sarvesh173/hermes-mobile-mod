@@ -9,7 +9,7 @@ public final class HermesAutoDownloadToggle implements w16 {
         try {
             boolean on = value instanceof Boolean
                     ? (Boolean) value
-                    : !hermesmod.ModState.autoDownload;
+                    : !hermesmod.ModState.isAutoDownload();
             hermesmod.ModState.setAutoDownload(on);
             return c6h.a; // kotlin.Unit singleton, like HermesModAction; null NPEs Unit callers
         } catch (Throwable ignored) {

@@ -3,7 +3,7 @@ public final class HermesSettings {
 
     /** Row toggle: persists the auto-download preference. */
     public static boolean isAutoDownload() {
-        return hermesmod.ModState.autoDownload;
+        return hermesmod.ModState.isAutoDownload();
     }
 
     public static void setAutoDownload(boolean on) {
