@@ -114,9 +114,7 @@ public final class HermesBridge {
 
     // Cloud voice comes from the app's own dashboard: base URL + credential are read from the
     // app's encrypted instance store, so nothing host-specific is compiled in.
-    private static final String FALLBACK_BASE = "http://100.75.107.79:9119";
-    // Shared secret verified by the mobile_tts dashboard plugin (HERMES_MOBILE_TTS_KEY).
-    private static final String MOBILE_TTS_KEY = "M1VDuK8y_SHU2U2-HbQLCK4myN5sBYuezTgWj1Kbt1Q";
+    private static final String FALLBACK_BASE = "";
     private static volatile boolean sResolved;
     private static volatile String sBase;
     private static volatile String sToken;
@@ -169,7 +167,8 @@ public final class HermesBridge {
             c.setReadTimeout(180000);
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");
-            c.setRequestProperty("Authorization", "Bearer " + MOBILE_TTS_KEY);
+            // Universal auth: use the credential the app already stores for this instance.
+            c.setRequestProperty("Authorization", "Bearer " + (sToken != null ? sToken : ""));
             if (sToken != null && !sToken.isEmpty()) {
                 c.setRequestProperty("X-Hermes-Session-Token", sToken);
             }

@@ -87,7 +87,7 @@ cd hermes-mobile-mod
 
 export ANDROID_SDK_ROOT="$HOME/Android/Sdk"   # or ANDROID_HOME
 export BASE_APK=/path/to/hermes-mobile.apk
-# optional: export HERMES_MOBILE_TTS_KEY=...  (see Security)
+# optional: export the app session credential=...  (see Security)
 ./scripts/build_apk.sh
 ```
 
@@ -156,7 +156,7 @@ There is no server URL to type into the mod. It reads the base URL and credentia
    | `404` | this server build has no `/api/audio/speak` |
    | `000` | nothing listening: wrong host/port, or bound to another interface |
 
-`TTS_KEY` is the shared key your server expects (`HERMES_MOBILE_TTS_KEY` for the `mobile_tts` plugin).
+`TTS_KEY` is the shared key your server expects (`the app session credential` for the `mobile_tts` plugin).
 
 The mod sends two credentials: the build-time TTS key as a bearer token, and the session credential stored by the app, when present. If the server requires dashboard authentication that neither credential satisfies, or does not expose `/api/audio/speak`, Speak shows **Audio unavailable** (`bridge http 401` or `404`) and no audio is produced. There is no client-side setting that changes this.
 
@@ -186,7 +186,7 @@ Read this before you publish a fork or hand someone an APK.
 
   Losing that key means every user must uninstall (and lose app data) to update. In CI, store it as a base64 secret and decode it in the workflow instead of committing it.
 
-- **The bearer key is a build input, not a source constant.** `hermes_mod/src/HermesBridge.java` reads `BuildConfig.MOBILE_TTS_KEY`, and `scripts/build_apk.sh` generates that class from the `HERMES_MOBILE_TTS_KEY` environment variable (empty default). Nothing is committed. Still: anything compiled into an APK is extractable, so treat the key as a shared secret between your phone and your own server, and never reuse your dashboard password or a provider API key here.
+- **The bearer key is a build input, not a source constant.** `hermes_mod/src/HermesBridge.java` reads `BuildConfig.MOBILE_TTS_KEY`, and `scripts/build_apk.sh` generates that class from the `the app session credential` environment variable (empty default). Nothing is committed. Still: anything compiled into an APK is extractable, so treat the key as a shared secret between your phone and your own server, and never reuse your dashboard password or a provider API key here.
 
 - **Check the fallback host.** `FALLBACK_BASE` in the same file ships empty (`""`). Leave it empty unless you intend to hardcode your own host at build time — with no paired app instance, TTS fails closed with "no paired server for TTS" instead of silently calling someone else's server.
 
