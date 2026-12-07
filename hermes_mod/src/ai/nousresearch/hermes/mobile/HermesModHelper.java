@@ -216,8 +216,9 @@ public final class HermesModHelper {
     private static final String SPINNER_TAG = "hermes_spin";
     private static final String BAR_TAG = "hermes_bar";
 
-    // -1 = idle (no pill), -2 = waiting for the first response byte (no real % yet), 0..100 = body read.
+    // -1 = idle (no pill), -2 = waiting for the first response byte (no real % yet), -3 = downloaded (100% held as "Done"), 0..100 = body read.
     private static final int PROGRESS_WAITING = -2;
+    private static final int PROGRESS_DONE = -3;
     private static volatile int sDownloadProgress = -1;
     private static volatile int sLastPostedPct = -1;
     private static volatile int sProgressGen = 0;
@@ -230,7 +231,7 @@ public final class HermesModHelper {
 
     /** Report bytes/total from any thread (HermesBridge read loop); coalesced to % steps, drawn on main. */
     public static void setDownloadProgress(int pct) {
-        if (pct < PROGRESS_WAITING) pct = -1;
+        if (pct < PROGRESS_DONE) pct = -1;
         if (pct > 100) pct = 100;
         sDownloadProgress = pct;
         // A new download (waiting or first byte) invalidates a pending finish-hide.
@@ -241,10 +242,11 @@ public final class HermesModHelper {
         MAIN.post(() -> updateProgressView(p));
     }
 
-    /** Show 100% briefly, then hide (unless a new download started meanwhile). */
+    /** Show 100%, then "Done" for the rest of the hold, then hide (unless a new download started meanwhile). */
     public static void finishDownloadProgress() {
         setDownloadProgress(100);
         final int gen = ++sProgressGen;
+        MAIN.postDelayed(() -> { if (sProgressGen == gen) setDownloadProgress(PROGRESS_DONE); }, 120);
         MAIN.postDelayed(() -> { if (sProgressGen == gen) setDownloadProgress(-1); }, 450);
     }
 
@@ -292,7 +294,7 @@ public final class HermesModHelper {
                 tv.setGravity(android.view.Gravity.CENTER);
                 tv.setMinWidth((int) (44 * d));
                 // Seed real text before layout: an empty TextView paints a blank pill.
-                tv.setText(p == PROGRESS_WAITING ? "Loading..." : "0%");
+                tv.setText(p == PROGRESS_WAITING ? "Loading..." : p == PROGRESS_DONE ? "Done" : "0%");
                 box.addView(tv);
                 FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(-2, -2);
                 flp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
@@ -312,14 +314,16 @@ public final class HermesModHelper {
                         .setDuration(180)
                         .setInterpolator(new android.view.animation.DecelerateInterpolator())
                         .start();
-                sShownPct = p == PROGRESS_WAITING ? -1 : 0; // seed text above is "0%"
+                sShownPct = p == PROGRESS_WAITING || p == PROGRESS_DONE ? -1 : 0; // seed text above is "0%"
                 sProgressText = tv;
             }
-            if (p == PROGRESS_WAITING) {
+            if (p == PROGRESS_WAITING || p == PROGRESS_DONE) {
                 if (sProgressTween != null) { sProgressTween.cancel(); sProgressTween = null; }
+                stopProgressPulse();
                 sShownPct = -1;
-                tv.setText("Loading...");
-                startProgressPulse(tv);
+                tv.setAlpha(1f);
+                tv.setText(p == PROGRESS_DONE ? "Done" : "Loading...");
+                if (p == PROGRESS_WAITING) startProgressPulse(tv);
             } else {
                 stopProgressPulse();
                 tv.setAlpha(1f);
