@@ -87,7 +87,7 @@ cd hermes-mobile-mod
 
 export ANDROID_SDK_ROOT="$HOME/Android/Sdk"   # or ANDROID_HOME
 export BASE_APK=/path/to/hermes-mobile.apk
-# optional: export the app session credential=...  (see Security)
+# the app's saved server entry supplies the credential at runtime
 ./scripts/build_apk.sh
 ```
 
